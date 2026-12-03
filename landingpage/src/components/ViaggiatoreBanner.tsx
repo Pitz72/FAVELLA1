@@ -1,5 +1,8 @@
 import {
   VIAGGIATORE_DESKTOP_VERSION,
+  VIAGGIATORE_GIOCA_URL,
+  VIAGGIATORE_IFDB_URL,
+  VIAGGIATORE_ITCH_URL,
   VIAGGIATORE_RELEASE_URL,
   VIAGGIATORE_REPO_URL,
 } from "../constants";
@@ -15,19 +18,19 @@ import {
 //  telefoni. Tipografia del gioco: Sora per il titolo spaziato, Lora per la
 //  prosa, Source Code Pro per le etichette.
 //
-//  Sotto, il download: dalla 1.40.0 il gioco si scarica e basta, per Windows
-//  e Linux, in italiano e in inglese (Simone, 31/10/2026): la versione da
-//  giocare nel browser non si offre più.
+//  Sotto, il download per Windows e Linux, in italiano e in inglese, e dal
+//  3/12/2026 (1.46.0, gioco concluso) di nuovo il gioco nel browser e la
+//  pagina su itch.io; in fondo, il sorgente e la scheda su IFDB.
 // ====================================================================
 
 const FATTI = ["7 zone", "39 luoghi", "14 personaggi", "6 finali"];
 
-// Che cosa c'è nel gioco da scaricare (le note delle release fino alla v1.40.0).
+// Che cosa c'è nel gioco da scaricare (le note delle release fino alla v1.46.0).
 const NEL_GIOCO = [
-  "il testo in italiano o in inglese, e la voce italiana (quella inglese è in lavorazione)",
+  "il testo e la voce in italiano o in inglese: il narratore e tutti i quattordici personaggi",
   "le opzioni a schede: lingua, volumi, accessibilità, finestra e qualità della grafica",
   "la pausa, i salvataggi con nome e quelli rapidi (F5 e F9)",
-  "trenta trofei, la musica di ogni zona e la colonna sonora da scaricare",
+  "trenta trofei, la musica di ogni zona, i suoni dei luoghi e la colonna sonora da scaricare",
   "la sequenza finale, con i titoli di coda e la loro canzone",
 ];
 
@@ -99,7 +102,7 @@ const ViaggiatoreBanner = () => (
             Windows e Linux · {VIAGGIATORE_DESKTOP_VERSION} · italiano e inglese
           </p>
           <p className="mb-2 mt-2 font-serif text-[15.5px] leading-[1.6] text-[#d9cfc2]">
-            Il gioco si scarica e si installa; si aggiorna da solo. Dentro:
+            Il gioco si scarica e si installa; l'installer di Windows e l'AppImage si aggiornano da soli. Dentro:
           </p>
           <ul className="m-0 mb-5 grid list-none gap-1.5 p-0 font-serif text-[15px] leading-[1.5] text-[#e9e2d6]">
             {NEL_GIOCO.map((p) => (
@@ -119,6 +122,24 @@ const ViaggiatoreBanner = () => (
             Scarica la {VIAGGIATORE_DESKTOP_VERSION.replace(/\.0$/, "")} per Windows e Linux
             <span aria-hidden="true" className="transition-transform group-hover:translate-x-1">→</span>
           </a>
+          <div className="mt-3 flex flex-wrap gap-2.5">
+            <a
+              href={VIAGGIATORE_GIOCA_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-full border border-[#f3b37a]/50 px-5 py-2.5 font-display text-[13.5px] font-semibold text-[#fbe0b4] transition-colors hover:bg-[#f3b37a]/10"
+            >
+              ▶ Gioca nel browser
+            </a>
+            <a
+              href={VIAGGIATORE_ITCH_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 rounded-full border border-[#f3b37a]/50 px-5 py-2.5 font-display text-[13.5px] font-semibold text-[#fbe0b4] transition-colors hover:bg-[#f3b37a]/10"
+            >
+              Su itch.io
+            </a>
+          </div>
         </div>
       </div>
 
@@ -132,12 +153,21 @@ const ViaggiatoreBanner = () => (
             className="text-[#d9cfc2]/75 underline decoration-[#f0b27a]/40 underline-offset-4 transition-colors hover:text-[#f3c89a]"
           >
             il sorgente
+          </a>{" "}
+          ·{" "}
+          <a
+            href={VIAGGIATORE_IFDB_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[#d9cfc2]/75 underline decoration-[#f0b27a]/40 underline-offset-4 transition-colors hover:text-[#f3c89a]"
+          >
+            la scheda su IFDB
           </a>
         </p>
         <p className="m-0 max-w-[820px] font-mono text-[10.5px] leading-[1.6] tracking-[0.04em] text-[#d9cfc2]/55">
           Codice MIT · storia, testi, musica dell'intro, grafica e voci Google Gemini CC BY-SA 4.0 · fuori dalla
-          licenza libera: le voci ElevenLabs di Imma, Rosaria, Tore e Vito (elevenlabs.io), solo per uso non
-          commerciale, e le musiche di The Runtimers, generate con Lyria 3.5 di Google
+          licenza libera: le voci dei personaggi e i suoni ElevenLabs (elevenlabs.io), che si ridistribuiscono solo
+          col gioco, gratuito, e le musiche di The Runtimers, generate con Lyria 3.5 di Google
         </p>
       </div>
     </div>

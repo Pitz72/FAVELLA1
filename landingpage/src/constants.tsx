@@ -89,7 +89,10 @@ export const SITE_URL = "https://favella.eu";
 //   tetto; storie ufficiali byte-identiche; 1534 test, collaudo 54) e galleria rifatta: Il Viaggiatore alla 1.43.1
 //   (anche in inglese), Il Relitto Silente diventato un gioco a sé (remake desktop, demo dell'atto I) con un box suo,
 //   tolto dalle storie-demo giocabili; notizia in evidenza della 1.6.3.
-export const SITE_VERSION = "2.15.0";
+// · 2.15.1 = Il Viaggiatore 1.46.0, gioco concluso e distribuito (Simone, 3/12/2026): box della galleria aggiornato
+//   (voce inglese completa, licenze ElevenLabs uniformi), di nuovo il gioco nel browser, e la pagina su itch.io e la
+//   scheda su IFDB.
+export const SITE_VERSION = "2.15.1";
 
 /** Il video racconto di FAVELLA su YouTube (vedi components/VideoStoria.tsx). */
 export const VIDEO_STORIA = {
@@ -117,12 +120,16 @@ export const GITHUB_SITO_URL = `${_REPO}/landingpage`;
 // Il Viaggiatore: dal settembre 2026 è un gioco a sé, con repository e release propri.
 export const VIAGGIATORE_REPO_URL = "https://github.com/Pitz72/il-viaggiatore-favella";
 // Dal 31 ottobre 2026 (1.40.0) il gioco si scarica e basta, per Windows e Linux (Simone): la versione da giocare nel
-// browser non si offre più. La 1.40.0 è anche in inglese (il racconto, l'interfaccia, il trailer, i titoli di coda; la
+// browser non si offre più (dal 1° novembre 2026 è tornata su GitHub Pages, e dal 3 dicembre la si offre di nuovo anche qui). La 1.40.0 è anche in inglese (il racconto, l'interfaccia, il trailer, i titoli di coda; la
 // voce recitata in inglese è in lavorazione) e raccoglie tutto quello della versione desktop: opzioni a schede, pausa,
 // salvataggi con nome e rapidi, i trofei, la musica delle zone, la sequenza finale coi titoli di coda. La storia è quella
 // della 1.12.0, la definitiva, col motore FAVELLA 1.5.0 e il doppiaggio integrale.
-export const VIAGGIATORE_DESKTOP_VERSION = "1.43.1";
+export const VIAGGIATORE_DESKTOP_VERSION = "1.46.0";
 export const VIAGGIATORE_RELEASE_URL = `${VIAGGIATORE_REPO_URL}/releases/tag/v${VIAGGIATORE_DESKTOP_VERSION}`;
+// Il gioco nel browser (GitHub Pages, sempre all'ultima release), la pagina su itch.io e la scheda su IFDB (3/12/2026).
+export const VIAGGIATORE_GIOCA_URL = "https://pitz72.github.io/il-viaggiatore-favella/gioca/";
+export const VIAGGIATORE_ITCH_URL = "https://pitz72.itch.io/il-viaggiatore";
+export const VIAGGIATORE_IFDB_URL = "https://ifdb.org/viewgame?id=j9rxw3th4wbsca8v";
 
 // Il Relitto Silente: dal novembre 2026 è un gioco a sé, un remake desktop (app
 // Tauri) con la storia scritta in FAVELLA 1. In sviluppo (0.2.x → 1.0.0): c'è una
