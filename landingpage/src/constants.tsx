@@ -92,7 +92,9 @@ export const SITE_URL = "https://favella.eu";
 // · 2.15.1 = Il Viaggiatore 1.46.0, gioco concluso e distribuito (Simone, 3/12/2026): box della galleria aggiornato
 //   (voce inglese completa, licenze ElevenLabs uniformi), di nuovo il gioco nel browser, e la pagina su itch.io e la
 //   scheda su IFDB.
-export const SITE_VERSION = "2.15.1";
+// · 2.15.2 = la notizia in evidenza di Il Viaggiatore concluso, su itch.io e su IFDB (Simone, 3/12/2026); la 1.6.3
+//   scende a notizia secondaria.
+export const SITE_VERSION = "2.15.2";
 
 /** Il video racconto di FAVELLA su YouTube (vedi components/VideoStoria.tsx). */
 export const VIDEO_STORIA = {
@@ -266,9 +268,18 @@ export interface NewsItem {
 
 export const NEWS: NewsItem[] = [
   {
+    tag: "Il Viaggiatore",
+    date: "Dicembre 2026",
+    emphasis: "primary",
+    image: "viaggiatore",
+    title: "Il Viaggiatore 1.46, il gioco finito: ora anche su itch.io e su IFDB",
+    body: "Dopo mesi di lavoro Il Viaggiatore, il gioco completo scritto in FAVELLA 1, è finito. La 1.46.0 è doppiata per intero, in italiano e in inglese: il narratore e tutti i quattordici personaggi. Ha la musica di ogni zona, i suoni dei luoghi, trenta trofei e i titoli di coda con la loro canzone. Da oggi si trova anche su itch.io, con i pacchetti per Windows e Linux, e ha la sua scheda su IFDB, il catalogo delle avventure testuali, dove FAVELLA 1 compare come sistema di sviluppo. Si gioca anche nel browser, senza installare niente. È gratuito, e il sorgente è aperto.",
+    cta: { label: "Il Viaggiatore su itch.io", href: VIAGGIATORE_ITCH_URL },
+  },
+  {
     tag: "Linguaggio",
     date: "Novembre 2026",
-    emphasis: "primary",
+    emphasis: "secondary",
     title: "FAVELLA 1.6.3: l'impronta di stato vede relazioni e scorte",
     body: "Due correzioni interne del motore, nessuna frase nuova: le storie si giocano identiche, byte per byte. L'impronta di stato — il riassunto con cui il motore riconosce una partita, e con cui i salvataggi, rigiocati dal principio, controllano di essere integri — era cieca a due cose arrivate con la 1.6.0: le coppie delle relazioni («il giocatore si fida di X») e le quantità dei contabili («tre pozioni contro una»). Due partite che differivano solo lì risultavano identiche, e un salvataggio divergente solo lì passava il controllo. Ora l'impronta le distingue, ma solo quando la storia le usa: chi non ha relazioni né contabili mantiene l'impronta identica a prima, perciò le dieci storie ufficiali non cambiano. E la cache dei parser, che in un processo che compila molte storie diverse cresceva senza limite, ora ha un tetto. Suite a 1534 asserzioni più 54 di collaudo, tutte verdi.",
     cta: { label: "Scarica FAVELLA 1.6.3", href: "/download" },
@@ -288,7 +299,7 @@ export const NEWS: NewsItem[] = [
     image: "viaggiatore",
     title: "Il Viaggiatore 1.40: anche in inglese, e solo da scaricare",
     body: "Il Viaggiatore si gioca anche in inglese. Al primo avvio una finestra chiede la lingua del testo, italiano o inglese, e la voce: il doppiaggio italiano, nessuna voce, o il lettore di schermo; poi tutto si cambia dalle opzioni. In inglese sono tradotti il racconto intero, i nomi, l'interfaccia, il trailer e i titoli di coda, e si gioca coi pulsanti, perché il parser di FAVELLA capisce l'italiano; per questo c'è un trofeo solo dell'inglese, «Parola per parola», che prende il posto di quello dei comandi scritti. Il motore e la storia in FAVELLA non cambiano: il gioco traduce il testo che il motore stampa, quando lo mostra. La voce recitata in inglese è in lavorazione. E da questa versione il gioco si scarica e basta, per Windows e per Linux: la versione da giocare nel browser, ferma alla 1.23 e solo in italiano, non si offre più. Chi ha il gioco installato riceve l'aggiornamento da solo.",
-    cta: { label: "Scarica Il Viaggiatore 1.40", href: VIAGGIATORE_RELEASE_URL },
+    cta: { label: "Scarica Il Viaggiatore", href: VIAGGIATORE_RELEASE_URL },
   },
   {
     tag: "Linguaggio",
