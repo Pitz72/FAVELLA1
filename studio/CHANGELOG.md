@@ -92,8 +92,9 @@ storie scritte con le versioni di prima si aprono e si giocano come prima.
   e poi Tab; animazioni che non pulsano all'infinito.
 
 ### L'app
-- **Electron 45** (era 31) ed electron-builder 26; l'installer non copia più a parte le
-  librerie dell'interfaccia, che sono già dentro il codice dell'app: è molto più leggero.
+- **Electron 45** (era 31) ed electron-builder 26. Le librerie dell'interfaccia non si
+  copiano più a parte nell'installer (sono già dentro il codice dell'app), ma Electron 45
+  è più grande: l'installer per Windows passa da 108 a 137 MB, l'AppImage da 154 a 156 MB.
 - Doppio clic su un file `.fav` apre Studio (una sola finestra); la finestra ricorda
   posizione e grandezza; un motore che non risponde si riavvia da solo; un aggiornamento
   scaricato si verifica di nuovo prima di installarlo; i file si salvano in modo atomico;

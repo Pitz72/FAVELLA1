@@ -427,7 +427,7 @@ e ogni modifica tocca solo la sua frase, riscritta come l'aveva scritta l'autore
 **grafo di vincibilità**, una vista che dice se la storia si può davvero vincere. Si legge in tema
 notte o carta, anche a contrasto alto, si ingrandisce fino al 300% e si usa tutto da tastiera.
 
-- **Windows** e **Linux**: gli installer sono nelle [Release di Favella Studio](https://github.com/Pitz72/FAVELLA1/releases) (quelle che cominciano con `studio-v`).
+- **Windows** e **Linux**: gli installer sono nella [Release «Favella Studio 1.5.0»](https://github.com/Pitz72/FAVELLA1/releases/tag/studio-v1.5.0).
 - **macOS**: si costruisce in cinque minuti sul proprio Mac, con un comando: [`studio/BUILD-MACOS.md`](studio/BUILD-MACOS.md).
 - **La guida all'uso** (50 pagine, PDF accessibile): [`studio/guida/guida-favella-studio.pdf`](studio/guida/guida-favella-studio.pdf), anche dentro l'app.
 - Presentazione e schermate: [favella.eu/studio](https://www.favella.eu/studio). Licenza MIT.
