@@ -4,7 +4,7 @@ Tutti i cambiamenti significativi a questo progetto saranno documentati in quest
 
 ---
 
-## [Non rilasciato] — gli strumenti per Favella Studio 1.5.0
+## [Non rilasciato] — gli strumenti per Favella Studio 1.5 (1.5.0 e 1.5.1)
 ### 🧰 `strumenti_ide` e il sidecar 0.16.0 (il motore resta 1.6.3)
 Solo gli strumenti che Favella Studio usa per i suoi pannelli: compilatore, grammatica
 e gioco non cambiano, e le storie ufficiali compilano e si giocano identiche.

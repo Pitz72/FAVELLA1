@@ -94,7 +94,11 @@ export const SITE_URL = "https://favella.eu";
 //   scheda su IFDB.
 // · 2.15.2 = la notizia in evidenza di Il Viaggiatore concluso, su itch.io e su IFDB (Simone, 3/12/2026); la 1.6.3
 //   scende a notizia secondaria.
-export const SITE_VERSION = "2.15.2";
+// · 2.16.0 = Favella Studio 1.5.1 (motore 1.6.3 dentro, pannelli per tutte le frasi, modifiche che toccano solo la
+//   frase giusta, ingrandimento fino al 300%, guida alla seconda edizione di 50 pagine): notizia in evidenza (Il
+//   Viaggiatore scende a secondaria, la 1.6.3 a normale), pagina /studio con le novità della 1.5 e schermate rifatte,
+//   download, home, descrizioni, banner e anteprime allineati; conteggio dei test (1580, collaudo 54).
+export const SITE_VERSION = "2.16.0";
 
 /** Il video racconto di FAVELLA su YouTube (vedi components/VideoStoria.tsx). */
 export const VIDEO_STORIA = {
@@ -144,7 +148,7 @@ export const RELITTO_DEMO_LINUX = `${_RELITTO_DEMO}/Il-Relitto-Silente-Demo-atto
 
 // Favella Studio: l'ambiente di scrittura visuale (cartella studio/ del repository).
 // Ha le sue Release («studio-v<versione>», mai «Latest»): Windows e Linux; macOS si costruisce da sé.
-export const STUDIO_VERSION = "1.4.0";
+export const STUDIO_VERSION = "1.5.1";
 const _STUDIO_REL = `https://github.com/Pitz72/FAVELLA1/releases/download/studio-v${STUDIO_VERSION}`;
 export const DOWNLOAD_STUDIO_WINDOWS = `${_STUDIO_REL}/FavellaStudio-Setup-${STUDIO_VERSION}.exe`;
 export const DOWNLOAD_STUDIO_LINUX = `${_STUDIO_REL}/FavellaStudio-${STUDIO_VERSION}.AppImage`;
@@ -153,7 +157,7 @@ export const STUDIO_MAC_URL = "https://github.com/Pitz72/FAVELLA1/blob/main/stud
 export const STUDIO_SOURCE_URL = "https://github.com/Pitz72/FAVELLA1/tree/main/studio";
 // La guida all'uso di Studio (PDF accessibile): sempre l'ultima, dal repository.
 export const STUDIO_GUIDE_URL = "https://github.com/Pitz72/FAVELLA1/raw/main/studio/guida/guida-favella-studio.pdf";
-export const STUDIO_GUIDE_PAGES = 46;
+export const STUDIO_GUIDE_PAGES = 50;
 export const GITHUB_IDE_URL = `${_REPO}/studio`;
 export const GITHUB_MOTORE_URL = `${_REPO}#-il-cuore-del-linguaggio`;
 export const GITHUB_MANUALE_URL = `${_REPO}/documentazione/manuale`;
@@ -175,7 +179,7 @@ export const MANUAL_PDF_EDITION = "Terza edizione";
 // terza edizione (96 pagine, FAVELLA 1.4.4), stessa scheda e stesso ASIN della seconda. Il prezzo
 // è 13,51 €: i 12,99 € impostati su KDP più l'IVA dei libri (4%). È l'ultima edizione su carta:
 // Simone non ne farà altre, salvo cambiamenti davvero radicali. Il PDF gratuito resta aggiornato
-// a ogni versione (oggi 1.5.0, MANUAL_PDF_PAGES); `next` serve solo se un'edizione è in uscita.
+// a ogni versione (oggi 1.6.3, MANUAL_PDF_PAGES); `next` serve solo se un'edizione è in uscita.
 export const PAPERBACK = {
   edition: "Terza edizione",
   version: "1.4.4",
@@ -199,7 +203,7 @@ export const YOUR_EMAIL = AUTHOR_EMAIL;
 // I numeri veri, verificati sul repository (python test_linguaggio.py, test_collaudo.py,
 // galleria in public/favella-engine/galleria, corso in data/course.ts). Un posto solo:
 // la Home, le FAQ e il testo del progetto li leggono da qui.
-export const STATS_NUMERI = { test: 1534, collaudo: 54, avventure: 10, cassette: 21 };
+export const STATS_NUMERI = { test: 1580, collaudo: 54, avventure: 10, cassette: 21 };
 
 export const STATS = [
   { value: String(STATS_NUMERI.test), label: "test verdi", hint: `+ ${STATS_NUMERI.collaudo} di collaudo` },
@@ -262,15 +266,25 @@ export interface NewsItem {
   cta?: { label: string; href: string };
   // Illustrazione opzionale della card (es. il punto interrogativo del teaser).
   art?: "question";
-  // Immagine di testa della notizia in evidenza: «viaggiatore» = la key art del gioco.
-  image?: "viaggiatore";
+  // Immagine di testa della notizia in evidenza: «viaggiatore» = la key art del gioco,
+  // «studio» = il banner di Favella Studio (public/studio/favella-studio-banner.jpg).
+  image?: "viaggiatore" | "studio";
 }
 
 export const NEWS: NewsItem[] = [
   {
-    tag: "Il Viaggiatore",
+    tag: "Studio",
     date: "Dicembre 2026",
     emphasis: "primary",
+    image: "studio",
+    title: "Favella Studio 1.5: il motore 1.6.3, e ogni pannello tocca solo la sua frase",
+    body: "Favella Studio arriva alla 1.5, con dentro il motore FAVELLA 1.6.3, ed è una revisione completa. I pannelli ora coprono tutte le frasi del linguaggio. C'è il pannello Presentazione, con titolo, autore, prologo, riga di stato e messaggi del motore. Nelle regole ci sono gli arrivi, i demoni «dopo N turni», «per la prima volta» e il ramo «altrimenti»; nei dialoghi, le battute con una condizione e gli argomenti. Ogni modifica tocca solo la sua frase, non più la riga intera. Se nel frattempo il testo è cambiato, Studio si ferma e chiede di ripetere, invece di scrivere nel posto sbagliato. Riaprire una regola e salvarla senza cambiare niente lascia il testo identico. L'app è anche più accessibile: si ingrandisce fino al 300%, il fuoco non si perde mai mentre si gioca, e le finestre di dialogo non perdono quello che hai scritto. La 1.5.1, uscita subito dopo, corregge tre difetti. L'annulla del testo resta anche cambiando sezione, un modulo già compilato non si chiude per sbaglio con Esc, e la mappa ricorda le stanze rinominate. La guida all'uso è alla seconda edizione, 50 pagine. Le storie scritte prima si aprono e si giocano come sempre.",
+    cta: { label: `Scarica Favella Studio ${STUDIO_VERSION}`, href: "/studio" },
+  },
+  {
+    tag: "Il Viaggiatore",
+    date: "Dicembre 2026",
+    emphasis: "secondary",
     image: "viaggiatore",
     title: "Il Viaggiatore 1.46, il gioco finito: ora anche su itch.io e su IFDB",
     body: "Dopo mesi di lavoro Il Viaggiatore, il gioco completo scritto in FAVELLA 1, è finito. La 1.46.0 è doppiata per intero, in italiano e in inglese: il narratore e tutti i quattordici personaggi. Ha la musica di ogni zona, i suoni dei luoghi, trenta trofei e i titoli di coda con la loro canzone. Da oggi si trova anche su itch.io, con i pacchetti per Windows e Linux, e ha la sua scheda su IFDB, il catalogo delle avventure testuali, dove FAVELLA 1 compare come sistema di sviluppo. Si gioca anche nel browser, senza installare niente. È gratuito, e il sorgente è aperto.",
@@ -279,7 +293,7 @@ export const NEWS: NewsItem[] = [
   {
     tag: "Linguaggio",
     date: "Novembre 2026",
-    emphasis: "secondary",
+    emphasis: "normal",
     title: "FAVELLA 1.6.3: l'impronta di stato vede relazioni e scorte",
     body: "Due correzioni interne del motore, nessuna frase nuova: le storie si giocano identiche, byte per byte. L'impronta di stato — il riassunto con cui il motore riconosce una partita, e con cui i salvataggi, rigiocati dal principio, controllano di essere integri — era cieca a due cose arrivate con la 1.6.0: le coppie delle relazioni («il giocatore si fida di X») e le quantità dei contabili («tre pozioni contro una»). Due partite che differivano solo lì risultavano identiche, e un salvataggio divergente solo lì passava il controllo. Ora l'impronta le distingue, ma solo quando la storia le usa: chi non ha relazioni né contabili mantiene l'impronta identica a prima, perciò le dieci storie ufficiali non cambiano. E la cache dei parser, che in un processo che compila molte storie diverse cresceva senza limite, ora ha un tetto. Suite a 1534 asserzioni più 54 di collaudo, tutte verdi.",
     cta: { label: "Scarica FAVELLA 1.6.3", href: "/download" },
@@ -331,7 +345,7 @@ export const NEWS: NewsItem[] = [
     emphasis: "primary",
     title: "Favella Studio 1.4.0: gli editor delle frontiere, e il grafo di vincibilità",
     body: "Studio porta dentro il motore 1.6.0 e, per ogni frase nuova, un editor dedicato: il pannello Relazioni (le coppie «soggetto → oggetto» in una griglia, da collegare o togliere), gli oggetti contabili nel pannello Oggetti (spunta «contabile», plurale e quantità per luogo), l'invariante di clamp e gli stati calcolati fra i contatori, le procedure nominate fra le regole, e i collegamenti a senso unico sulla mappa con una freccia singola. La novità più grande è il grafo di vincibilità: un interruttore sulla mappa accende una vista che dice se la storia si può davvero vincere, segna le stanze irraggiungibili ed elenca che cosa serve per arrivare in fondo, gli oggetti orfani, le regole che non scattano mai e le scorte che non bastano. Ogni modifica dai pannelli rigenera la frase .fav canonica e la scrive nel testo. Le storie scritte prima si aprono e si giocano come sempre.",
-    cta: { label: "Scarica Favella Studio 1.4.0", href: "/studio" },
+    cta: { label: `Scarica Favella Studio ${STUDIO_VERSION}`, href: "/studio" },
   },
   {
     tag: "Il Viaggiatore",
@@ -371,7 +385,7 @@ export const NEWS: NewsItem[] = [
     emphasis: "normal",
     title: "Favella Studio 1.2.3: dentro c'è FAVELLA 1.5.0",
     body: "Studio ora porta il motore 1.5.0, con le frasi nuove delle lezioni del Relitto. Le frasi si scrivono nel testo; i pannelli le mostrano e, quando riscrivono una regola, un'uscita o i nomi di un oggetto, non le perdono più. Una regola riaperta con «Modifica» conserva «oppure accendi», «per la prima volta», «e poi dire» e «e basta»; un'uscita che vale «se la botola è aperta» ha il segno «con una condizione» e, sulla mappa, una linea a puntini; togliere un nome da «si chiamano anche \"uncini\", \"rampini\" e \"arpioni\"» toglie solo quello. Nella Prova c'è la riga di stato della storia, come nella pagina esportata, e l'ispettore mostra gli stati calcolati. Le storie scritte con la 1.4 si aprono e si giocano come prima. La guida all'uso è aggiornata: 46 pagine.",
-    cta: { label: "Scarica Favella Studio 1.2.3", href: "/studio" },
+    cta: { label: `Scarica Favella Studio ${STUDIO_VERSION}`, href: "/studio" },
   },
   {
     tag: "Linguaggio",

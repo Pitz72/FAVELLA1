@@ -97,15 +97,16 @@ const SCHERMATE = [
   },
 ] as const;
 
-// Le novità della 1.4.0: un editor per ogni frase nuova della 1.6.0, più il
-// grafo di vincibilità (il differenziante).
+// Le novità della 1.5 (1.5.0 e 1.5.1): il motore 1.6.3, un pannello per ogni frase
+// del linguaggio, modifiche che toccano solo la frase giusta, più accessibilità.
+// Gli editor della 1.4 (grafo di vincibilità, Relazioni, contabili…) restano.
 const NOVITA = [
-  ["Il grafo di vincibilità", "L'interruttore «Vincibilità» sulla mappa accende una vista che dice se la storia si può davvero vincere: le stanze irraggiungibili si marcano, e un pannello «Si può vincere?» elenca che cosa serve per arrivare in fondo, gli oggetti che non servono a nulla, le regole che non scattano mai e le scorte che non bastano. Si aggiorna mentre scrivi, e non tocca il testo."],
-  ["Il pannello Relazioni", "Le relazioni di prima classe della 1.6.0 in una griglia leggibile: chi si fida di chi, quale chiave apre quale porta. Vedi ogni coppia «soggetto → oggetto» scritta dall'autore, la aggiungi o la togli con due menu dei membri, e crei una relazione nuova da una finestra. Ogni modifica genera la frase .fav canonica e la scrive nel testo."],
-  ["Oggetti contabili", "Nel pannello Oggetti una spunta «contabile», il plurale e le quantità iniziali per luogo — inventario, stanza o contenitore. Le pozioni, le frecce, le razioni si tengono in più copie, con la concordanza che l'autore dichiara una volta sola."],
-  ["Clamp e stati calcolati", "Ogni contatore mostra «resta sempre fra A e B»: lo dichiari una volta e il motore lo tiene nell'intervallo da solo. Nello stesso pannello compaiono gli stati calcolati («X è V quando C»), in sola lettura."],
-  ["Procedure nominate", "Una sezione «Procedure» per crearle, listarle e riscriverle, e la conseguenza «esegui <procedura>» pronta nel costruttore di regole, eventi e demoni: una sequenza di azioni dichiarata una volta e richiamata dove serve."],
-  ["Collegamenti a senso unico", "Le connessioni «senza ritorno» della 1.6.0 si distinguono sulla mappa con una freccia singola, e una spunta le crea o le toglie. Le uscite con una condizione restano a linea tratteggiata, e le posizioni delle stanze si ricordano."],
+  ["Solo la frase giusta", "Ogni frase ha la sua posizione esatta, colonne comprese: un pannello cambia o toglie quella, e se sulla stessa riga ci sono un'altra frase o un commento, restano. Se il testo cambia mentre usi un pannello, Studio si ferma, aggiorna i pannelli e chiede di ripetere: non scrive mai sulla riga sbagliata."],
+  ["Riscritta come l'avevi scritta", "Regole, eventi, demoni, arrivi e risposte si riscrivono nel tuo stile: «la sete», «sulla plancia», «adesso», il ramo «altrimenti». Riaprire una regola e salvarla senza cambiare niente lascia il testo identico."],
+  ["Il pannello Presentazione", "Titolo, autore, prologo, IFID, riga di stato, i messaggi del motore e i testi con un nome: tutto ciò che presenta la storia a chi la gioca, in un pannello solo, fra le Regole."],
+  ["Tutte le frasi, nei pannelli", "Gli arrivi, i demoni «dopo N turni», «per la prima volta», «e poi dire», le battute con una condizione e gli argomenti dei dialoghi, le stanze buie, «di scena», il posto iniziale, e tutte le conseguenze del linguaggio, relazioni e segnali compresi."],
+  ["Più accessibile", "Si ingrandisce fino al 300% e rispetta i colori forzati di Windows (Contrasto elevato). Il fuoco non si perde mai mentre giochi, le finestre di dialogo tengono quello che hai scritto, un modulo già compilato non si chiude per sbaglio con Esc, e Ctrl+Z annulla il testo anche dopo che sei passato per un'altra sezione."],
+  ["E tutto quello di prima", "Il grafo di vincibilità sulla mappa dice se la storia si può davvero vincere; il pannello Relazioni mostra chi si fida di chi; oggetti contabili, clamp, procedure e collegamenti a senso unico hanno il loro editor. E la mappa ricorda dove hai messo le stanze, anche se le rinomini."],
 ] as const;
 
 const SEZIONI = [
@@ -223,10 +224,10 @@ const StudioPage = () => {
             tone="amber"
             title={
               <>
-                Gli editor delle <Ink>frontiere nuove.</Ink>
+                Il testo <Ink>resta tuo.</Ink>
               </>
             }
-            lead="Favella Studio 1.4.0 porta un editor dedicato a ogni frase nuova della 1.6.0 — relazioni, procedure, oggetti contabili, clamp, senso unico — e il grafo di vincibilità, la vista che dice se la storia si può davvero finire. Ogni modifica dai pannelli rigenera la frase .fav canonica e la scrive nel testo, che resta la fonte di verità."
+            lead={`Favella Studio ${STUDIO_VERSION} porta dentro il motore FAVELLA 1.6.3 e un pannello per ogni frase del linguaggio. Ogni modifica tocca solo la sua frase, riscritta come l'aveva scritta l'autore, e il testo resta la fonte di verità. Le storie scritte prima si aprono e si giocano come sempre.`}
           />
           <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
             {NOVITA.map(([t, d], i) => (
@@ -272,7 +273,7 @@ const StudioPage = () => {
             ],
             [
               "Pensato per leggere bene",
-              "Grandezza regolabile dall'80% al 200% (Ctrl + / − / 0), tema notte o carta, contrasto alto, bersagli grandi, fuoco sempre visibile, tutto raggiungibile da tastiera. I font sono inclusi: funziona anche senza rete.",
+              "Grandezza regolabile dall'80% al 300% (Ctrl + / − / 0), tema notte o carta, contrasto alto, bersagli grandi, fuoco sempre visibile, tutto raggiungibile da tastiera. I font sono inclusi: funziona anche senza rete.",
             ],
           ].map(([t, d], i) => (
             <Reveal key={t} delay={i * 100}>

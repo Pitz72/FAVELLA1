@@ -19,9 +19,11 @@
 > 0 e 100.`, riapplicata dal motore dopo ogni modifica) e le **connessioni a senso unico** (`La
 > botola collega giù a il pozzo senza ritorno.`); più qualche correzione di diagnostica. Si cresce
 > solo aggiungendo: **tutte le storie scritte con la 1.5 girano identiche** (le dieci storie
-> ufficiali hanno compilazione identica, byte per byte, e gioco invariato). **Favella Studio
-> 1.4.0** è la casa di scrittura, col motore 1.6.0 dentro, il pannello **Relazioni** e il **grafo
-> di vincibilità**. Licenza MIT.
+> ufficiali hanno compilazione identica, byte per byte, e gioco invariato). Le **1.6.1–1.6.3**
+> sono correzioni senza frasi nuove (velocità, collaudo, impronta di stato): l'ultima è la
+> **1.6.3**. **Favella Studio 1.5.1** è la casa di scrittura, col motore 1.6.3 dentro: pannelli
+> per tutte le frasi del linguaggio, il pannello **Relazioni** e il **grafo di vincibilità**.
+> Licenza MIT.
 
 ---
 
@@ -88,7 +90,7 @@ riepilogo; la semantica precisa è nella [spec](documentazione/grammatica-1.6.0.
 
 ---
 
-## 🛰️ Stato Attuale: v1.6.2 — le frontiere nuove
+## 🛰️ Stato Attuale: v1.6.3 — le frontiere nuove
 
 > **1.6.1** (27 ottobre 2026): solo una correzione di velocità. Con la 1.6.0 la
 > compilazione di una storia lunga costava quasi il doppio (Il Relitto Silente: 178 ms
@@ -101,6 +103,13 @@ riepilogo; la semantica precisa è nella [spec](documentazione/grammatica-1.6.0.
 > raggiunta solo così non è più «irraggiungibile», una vittoria dentro una procedura si vede),
 > ed `esegui` col nome fra virgolette dà un messaggio leggibile. Linguaggio e gioco
 > invariati ([CHANGELOG](CHANGELOG.md)).
+>
+> **1.6.3** (26 novembre 2026): due correzioni interne, nessuna frase nuova. L'impronta di
+> stato, con cui i salvataggi controllano di essere integri, ora distingue le coppie delle
+> relazioni e le quantità dei contabili (prima due partite diverse solo lì risultavano
+> uguali), ma solo nelle storie che le usano: le storie ufficiali hanno impronta e partita
+> identiche, byte per byte. La cache dei parser ha un tetto. Linguaggio e gioco invariati
+> ([CHANGELOG](CHANGELOG.md)).
 
 La **1.6.0** allarga i confini del linguaggio con cinque frontiere, tutte facoltative e
 additive (le frasi della 1.5 restano valide e col medesimo significato):
@@ -228,9 +237,9 @@ allo stato» (v0.34.0). La 1.0.0 non introduce modifiche di grammatica rispetto 
 
 La grammatica resta **LALR(1) non ambigua per costruzione** (parser a due passate:
 symbol-table → LALR con i nomi come token chiusi), con una guardia anti-ambiguità
-permanente nella suite (verifica Earley a zero alberi ambigui). Suite di **1520
+permanente nella suite (verifica Earley a zero alberi ambigui). Suite di **1580
 asserzioni** del linguaggio + **54** del collaudatore statico, tutte verdi (`pytest`:
-493 passati). Spec tecnica: [`documentazione/grammatica-1.6.0.md`](documentazione/grammatica-1.6.0.md).
+506 passati). Spec tecnica: [`documentazione/grammatica-1.6.0.md`](documentazione/grammatica-1.6.0.md).
 
 > Dopo la 1.0.0 il linguaggio cresce **solo aggiungendo**: le 1.x portano frasi e
 > strumenti nuovi quando una storia vera ne mostra il bisogno, senza toccare ciò
@@ -260,17 +269,17 @@ Dalla v0.18.0 il progetto adotta **un unico numero di versione** per tutto il li
 
 | Componente | Versione | Riferimento |
 |---|---|---|
-| Motore / interprete (`gioco.py`) | **1.6.2** | header di modulo |
-| Compilatore, nucleo (`compilatore.py`) | **1.6.2** | header di modulo |
-| Strumenti per l'IDE (`strumenti_ide.py`) | **1.6.2** | nuovo nella 1.4.0 (prima in `compilatore.py`) |
-| Esportazione HTML (`esportazione.py`) | **1.6.2** | nuovo nella 1.4.0 (prima in `compilatore.py`) |
-| Strutture dati (`strutture.py`) | **1.6.2** | `VERSIONE_MOTORE` + `Mondo.__str__` |
-| Libreria azioni (`libreria_azioni.py`) | **1.6.2** | header di modulo |
-| Collaudatore statico (`collaudo.py`) | **1.6.2** | usa `VERSIONE_MOTORE` |
-| Collaudatore dinamico (`esploratore.py`) | **1.6.2** | nuovo nella 1.2.0; trascrizione, percorsi con le attese e riprese nella 1.5.0 |
+| Motore / interprete (`gioco.py`) | **1.6.3** | header di modulo |
+| Compilatore, nucleo (`compilatore.py`) | **1.6.3** | header di modulo |
+| Strumenti per l'IDE (`strumenti_ide.py`) | **1.6.3** | nuovo nella 1.4.0 (prima in `compilatore.py`) |
+| Esportazione HTML (`esportazione.py`) | **1.6.3** | nuovo nella 1.4.0 (prima in `compilatore.py`) |
+| Strutture dati (`strutture.py`) | **1.6.3** | `VERSIONE_MOTORE` + `Mondo.__str__` |
+| Libreria azioni (`libreria_azioni.py`) | **1.6.3** | header di modulo |
+| Collaudatore statico (`collaudo.py`) | **1.6.3** | usa `VERSIONE_MOTORE` |
+| Collaudatore dinamico (`esploratore.py`) | **1.6.3** | nuovo nella 1.2.0; trascrizione, percorsi con le attese e riprese nella 1.5.0 |
 | Specifica formale della grammatica | **1.6.0** | [`documentazione/grammatica-1.6.0.md`](documentazione/grammatica-1.6.0.md) — *1.5 + le frontiere nuove: relazioni, procedure, contabili, clamp, senso unico (§29–§30)* |
-| Suite di test | **1.6.2** | 1520 asserzioni linguaggio + 54 collaudo (pytest 493) |
-| Sidecar di compilazione (`favella_server.py`) | `VERSIONE_MOTORE` 1.6.2 | protocollo 0.15.0 (+ eventi, + pulsanti-verbo, + strumenti di Studio 1.1, + riga di stato e uscite condizionate per Studio 1.2.3, + relazioni, procedure, contabili, clamp e grafo di vincibilità per Studio 1.4.0) |
+| Suite di test | **1.6.3** | 1580 asserzioni linguaggio + 54 collaudo (pytest 506) |
+| Sidecar di compilazione (`favella_server.py`) | `VERSIONE_MOTORE` 1.6.3 | protocollo 0.16.0 (+ eventi, + pulsanti-verbo, + strumenti di Studio 1.1, + riga di stato e uscite condizionate per Studio 1.2.3, + relazioni, procedure, contabili, clamp e grafo di vincibilità per Studio 1.4.0, + analisi in cache, frasi con le colonne, presentazione e riscrittura nello stile dell'autore per Studio 1.5) |
 
 > La 1.0.0 è una **milestone**: la grammatica è invariata rispetto alla 0.34.0, quindi la spec di traguardo `grammatica-1.0.0.md` ne è una copia con la nota di chiusura. Le etichette di versione più vecchie nelle sezioni storiche qui sotto (es. «Grammatica v0.4.0», «v0.7.0») sono **conservate come cronaca** e non riflettono lo stato attuale. La **1.0.1** è una patch di sola distribuzione (igiene dei nomi dei moduli installati, vedi [CHANGELOG.md](CHANGELOG.md)): la **specifica del linguaggio resta la 1.0.0** e non cambierà. Il manuale d'autore completo, in PDF tipografico, è in [`documentazione/manuale/`](documentazione/manuale/) ([manuale.pdf](documentazione/manuale/manuale.pdf)): **22 capitoli, 113 pagine, allineato al linguaggio 1.6.0** (novità anche nella spec, §29 e §30). La **1.1.0** ha aggiunto una frase, il posto iniziale degli oggetti (§18 della spec), ed è arrivata al pubblico dentro la **1.2.0** (SALVA/CARICA, collaudo dinamico, sinonimi dei verbi d'autore: §20).
 

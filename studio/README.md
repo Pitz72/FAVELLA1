@@ -1,6 +1,6 @@
 # Favella Studio
 
-<p align="center"><img src="branding/favella-studio-banner.jpg" width="880" alt="Favella Studio 1.4.0 — l'ambiente di scrittura per FAVELLA 1"></p>
+<p align="center"><img src="branding/favella-studio-banner.jpg" width="880" alt="Favella Studio 1.5.1 — l'ambiente di scrittura per FAVELLA 1, col motore 1.6.3"></p>
 
 **L'ambiente di scrittura visuale per il linguaggio FAVELLA 1.** Scrivi la tua avventura in
 italiano, vedi le stanze diventare una mappa, componi dialoghi e regole senza scrivere una
@@ -9,7 +9,7 @@ riga, e prova la storia — con i pulsanti-verbo, come la giocherebbe chi la ric
 - **Windows** e **Linux**: gli installer sono nella pagina
   [Releases](https://github.com/Pitz72/FAVELLA1/releases) (cerca «Favella Studio»).
 - **macOS**: si costruisce in cinque minuti sul proprio Mac: [BUILD-MACOS.md](BUILD-MACOS.md).
-- **La guida all'uso** (46 pagine, PDF accessibile): [guida/guida-favella-studio.pdf](guida/guida-favella-studio.pdf).
+- **La guida all'uso** (50 pagine, PDF accessibile): [guida/guida-favella-studio.pdf](guida/guida-favella-studio.pdf).
   È anche dentro l'app (menu ··· › *Guida di Favella Studio*), con la storia d'esempio
   della guida (*Apri la storia d'esempio*).
 - Licenza **MIT**. Il progetto è concluso e stabile: vedi [CHANGELOG.md](CHANGELOG.md).
@@ -31,7 +31,7 @@ modifica dei pannelli si **annulla** (pulsante «Annulla» o `Ctrl+Z` fuori dal 
 [CHANGELOG.md](CHANGELOG.md).
 
 **Leggibilità.** Studio è pensato anche per chi ci vede poco: tema **notte** o **carta** (chiaro),
-**contrasto alto**, grandezza dell'interfaccia dall'80 al 200 %, tutto raggiungibile da tastiera,
+**contrasto alto**, grandezza dell'interfaccia dall'80 al 300 %, tutto raggiungibile da tastiera,
 finestre di dialogo e racconto della partita annunciati ai lettori di schermo. Il sistema visivo
 («Scrittoio», `src/renderer/src/tema.css`) tiene ogni testo ad almeno 4,5:1 sul suo fondo.
 

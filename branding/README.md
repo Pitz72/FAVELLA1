@@ -32,13 +32,13 @@ la copertina vera del manuale. Servono ImageMagick e `pdfinfo` nel PATH.
 
 | File | Formato | Uso |
 |---|---|---|
-| `banner-favella1-v1.6.2.png` | 2520×1080 | banner del linguaggio (copiato in `assets/banner.png`) |
-| `banner-favella1-v1.6.2.svg` | vettoriale | il banner del `README.md` (derivato dal v1.6.0, con la versione cambiata) |
-| `banner-favella-studio-v1.2.3.png` | 2520×1080 | banner di Favella Studio |
+| `banner-favella1-v1.6.3.png` | 2520×1080 | banner del linguaggio (copiato in `assets/banner.png`; il `README.md` lo mostra da raw.githubusercontent) |
+| `banner-favella1-v1.6.3.svg` | vettoriale | versione vettoriale del banner (derivata dal v1.6.0, con la versione cambiata) |
+| `banner-favella-studio-v1.5.1.png` | 2520×1080 | banner di Favella Studio (la copia 1920×1080 è `studio/branding/favella-studio-banner.jpg`) |
 | `social-preview-github.jpg` | 2560×1280 | anteprima social del repository (GitHub → Settings → Social preview) |
-| `infografica-favella1-v1.6.2.png` | 2160×3840 | la versione attuale e le tappe |
+| `infografica-favella1-v1.6.3.png` | 2160×3840 | la versione attuale e le tappe |
 | `infografica-manuale-terza-edizione.png` | 2160×3840 | il manuale: copertina, capitoli, novità |
-| `infografica-sito-favella-eu-v2.14.1.png` | 3840×2160 | tutto quello che c'è su favella.eu |
+| `infografica-sito-favella-eu-v2.16.0.png` | 3840×2160 | tutto quello che c'è su favella.eu |
 
 Le grafiche con una versione più vecchia nel nome (`…-v0.29.0`, `…-v1.0.0`,
 `…-v1.4.2`, `infografica-manuale-digitale`, `infografica-sito-favella-eu`) restano

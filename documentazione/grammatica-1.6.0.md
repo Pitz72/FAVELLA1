@@ -1,6 +1,6 @@
-# FAVELLA 1 — Specifica formale della grammatica (v1.6.0-dev)
+# FAVELLA 1 — Specifica formale della grammatica (v1.6.0)
 
-> **Novità v1.6.0 (in sviluppo) — le frontiere nuove.** Tutte additive: le frasi
+> **Novità v1.6.0 (ottobre 2026) — le frontiere nuove.** Tutte additive: le frasi
 > valide in 1.5 restano valide e col medesimo significato; il testo che il motore
 > scrive per le storie che non usano le frasi nuove è identico (verificato sulle
 > dieci storie ufficiali, Il Relitto Silente compreso). Costrutti nuovi (vedi §29):
@@ -11,7 +11,8 @@
 > (`La pozione, plurale «pozioni», è contabile.`), la prima frontiera che tocca il
 > loop di gioco (quantità, prendi/lascia/consuma N, elenchi concordati).
 > Le sezioni §29 e §30 sono il riferimento preciso delle aggiunte 1.6.0; il resto del
-> documento resta la base 1.5.0.
+> documento resta la base 1.5.0. La 1.6.1, la 1.6.2 e la 1.6.3 correggono il motore senza
+> toccare la grammatica: questa è la specifica in vigore anche per la 1.6.3.
 
 
 

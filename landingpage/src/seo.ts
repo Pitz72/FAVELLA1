@@ -57,14 +57,14 @@ export const SEO_BY_PATH: Record<RoutePath, SeoEntry> = {
   "/progetto": {
     title: "Il progetto — FAVELLA 1",
     description:
-      "La visione dietro FAVELLA 1: un linguaggio in cui l'italiano è il codice. Ingegneria vera — parser LALR(1) a zero ambiguità, 1534 test — al servizio della narrativa interattiva.",
+      "La visione dietro FAVELLA 1: un linguaggio in cui l'italiano è il codice. Ingegneria vera — parser LALR(1) a zero ambiguità, 1580 test — al servizio della narrativa interattiva.",
     og: "/og/progetto.png",
     type: "article",
   },
   "/aggiornamenti": {
     title: "Novità e roadmap — FAVELLA 1",
     description:
-      "Le ultime novità di FAVELLA 1, il changelog e la roadmap: dalla v1.0.0 (linguaggio completo) alla 1.6.0, le frontiere nuove — relazioni, procedure, oggetti contabili — e Favella Studio 1.4.0 col grafo di vincibilità. Con l'ecosistema: pacchetto pip, libreria di moduli, galleria di storie e il manuale anche su carta.",
+      "Le ultime novità di FAVELLA 1, il changelog e la roadmap: dalla v1.0.0 (linguaggio completo) alla 1.6.3, con le frontiere nuove della 1.6 — relazioni, procedure, oggetti contabili — e Favella Studio 1.5.1, coi pannelli per tutte le frasi del linguaggio. Con l'ecosistema: pacchetto pip, libreria di moduli, galleria di storie e il manuale anche su carta.",
     og: "/og/aggiornamenti.png",
     type: "website",
   },
@@ -92,7 +92,7 @@ export const SEO_BY_PATH: Record<RoutePath, SeoEntry> = {
   "/studio": {
     title: "Favella Studio — FAVELLA 1",
     description:
-      "Favella Studio 1.4.0: l'ambiente di scrittura visuale per FAVELLA 1, col motore 1.6.0 e la sua guida all'uso. Testo, mappa, oggetti, personaggi, regole e prova della storia in un'app sola, con gli editor delle frasi nuove (relazioni, procedure, oggetti contabili) e il grafo di vincibilità. Tema notte o carta e contrasto alto, per Windows e Linux (su Mac la costruisci da te). Gratuito e open source.",
+      "Favella Studio 1.5.1: l'ambiente di scrittura visuale per FAVELLA 1, col motore 1.6.3 e la sua guida all'uso. Testo, mappa, oggetti, personaggi, regole e prova della storia in un'app sola: un pannello per ogni frase del linguaggio, modifiche che toccano solo la frase giusta, il grafo di vincibilità. Tema notte o carta, contrasto alto, ingrandimento fino al 300%, per Windows e Linux (su Mac la costruisci da te). Gratuito e open source.",
     og: "/og/studio.png",
     type: "website",
   },

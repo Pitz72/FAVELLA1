@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NEWS, UPDATE_LOGS, RELEASES_URL, VERSION } from "../constants";
+import { NEWS, UPDATE_LOGS, RELEASES_URL, VERSION, STUDIO_VERSION, ENGINE_VERSION } from "../constants";
 import type { NewsItem } from "../constants";
 import ManualBanner from "../components/ManualBanner";
 import { ViaggiatoreKeyArt } from "../components/ViaggiatoreBanner";
@@ -70,6 +70,15 @@ const UpdatesPage = () => {
               <div className="relative overflow-hidden rounded-[32px] border border-favella-cyan/25 bg-[radial-gradient(70%_120%_at_100%_0%,rgba(34,211,238,0.16),transparent_60%),radial-gradient(60%_90%_at_0%_100%,rgba(245,158,11,0.10),transparent_60%),linear-gradient(180deg,#0b1a28,#060d17)]">
                 {featured.image === "viaggiatore" && (
                   <ViaggiatoreKeyArt sizes="(min-width: 1228px) 1180px, calc(100vw - 48px)" className="border-b border-favella-cyan/15" />
+                )}
+                {featured.image === "studio" && (
+                  <img
+                    src="/studio/favella-studio-banner.jpg"
+                    alt={`Favella Studio ${STUDIO_VERSION}, col motore FAVELLA ${ENGINE_VERSION}: l'ambiente di scrittura per FAVELLA 1`}
+                    width={1920}
+                    height={1080}
+                    className="block h-auto w-full border-b border-favella-cyan/15"
+                  />
                 )}
                 <div className="px-8 py-11 md:px-14 md:py-14">
                   <div className="mb-5 flex flex-wrap items-center gap-3">

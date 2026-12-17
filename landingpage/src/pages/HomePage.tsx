@@ -220,7 +220,7 @@ const Home = () => {
                 </h3>
                 <p className="mt-4 max-w-[520px] font-serif text-[16.5px] leading-[1.65] text-favella-text-secondary">
                   Il testo, le stanze su una mappa da trascinare, gli oggetti, i personaggi, le regole e la prova della storia, in
-                  un'app sola. La 1.4.0 aggiunge gli editor delle frasi nuove della 1.6.0 e il grafo di vincibilità. Ogni gesto si
+                  un'app sola. La 1.5 porta il motore 1.6.3 e un pannello per ogni frase del linguaggio. Ogni gesto si
                   scrive nel testo.
                 </p>
                 <div className="relative mt-8 flex-1 overflow-hidden rounded-t-2xl border border-b-0 border-favella-cyan/20 shadow-[0_-20px_80px_-30px_rgba(34,211,238,0.35)]">
