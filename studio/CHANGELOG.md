@@ -1,8 +1,31 @@
 # Changelog — Favella Studio
 
 Tutte le versioni rilevanti dell'IDE Favella Studio. Il versioning è indipendente
-da quello del linguaggio/motore FAVELLA (dentro Studio 1.5.0 c'è il motore **v1.6.3**).
+da quello del linguaggio/motore FAVELLA (dentro Studio 1.5.1 c'è il motore **v1.6.3**).
 Schema: [SemVer](https://semver.org/lang/it/).
+
+## [1.5.1] — 2026-12-17 — I tre difetti minori rimasti dalla 1.5.0
+
+Il motore resta il **1.6.3**. Tre correzioni, nessuna novità: nessuna delle tre poteva
+rovinare il testo, ma facevano perdere lavoro o tempo.
+
+### Corretto
+- **L'annulla del testo non si perde più.** Uscendo dalla sezione Storia (o cambiando
+  scheda) e tornando, Ctrl+Z annulla ancora quello che avevi scritto prima, e il cursore
+  è dove l'avevi lasciato. Se nel frattempo un pannello ha cambiato il testo, al ritorno
+  quella modifica è già nel testo e un Ctrl+Z la annulla. Chiudendo un file il suo
+  annulla si libera.
+- **Un modulo compilato non si chiude per sbaglio.** Se hai già scritto o scelto qualcosa
+  in una finestra (una regola, un nodo, uno stato…), Esc o un clic fuori non la chiudono
+  più subito: compare «Hai già scritto qualcosa qui: se chiudi, si perde», con «Torna al
+  modulo» (che riceve il fuoco) e «Chiudi senza scrivere»; una seconda Esc chiude. Un
+  modulo ancora vuoto si chiude subito come prima; la × e «Annulla» restano immediati.
+- **La mappa ricorda le stanze rinominate.** Rinominando una stanza, la posizione che le
+  avevi dato sulla mappa passa al nome nuovo; con «Salva con nome» della storia principale
+  e con «Salva il progetto come…» le posizioni seguono la copia. Prima, in tutti e tre i
+  casi, le stanze tornavano al posto automatico.
+
+---
 
 ## [1.5.0] — 2026-12-17 — Il motore 1.6.3, e i pannelli che toccano solo la frase giusta
 

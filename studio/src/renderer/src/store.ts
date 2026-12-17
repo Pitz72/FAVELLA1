@@ -42,6 +42,7 @@ import {
   conEstensione,
   type GrafoInclusioni
 } from './utils/progetto'
+import { rinominaStanzaInMappa, copiaPosizioni, copiaPosizioniCartella } from './utils/posizioniMappa'
 import { calcolaContenuti, type Modifica, type FileDaModificare, stessaFrase } from './utils/modifiche'
 import { idDiNome, nomeValido } from './utils/posizione'
 import { ASPETTO_PREDEFINITO, isAspetto, type Aspetto } from './aspetto'
@@ -1923,6 +1924,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     set({ editError: null })
     const ctx = contestoStoria(get())
     if (!ctx) return false
+    // [Studio 1.5.1] Se è una stanza, la sua posizione sulla mappa passa al nome nuovo.
+    const stanzaPrima = get().outline?.rooms.find((r) => idDiNome(r.name) === idDiNome(nome))?.id ?? null
     let res
     try {
       res = await window.favella.renameEntity(ctx.radice, ctx.sorgente, ctx.fonti, nome, nuovoNome)
@@ -1941,6 +1944,10 @@ export const useStudio = create<StudioState>((set, get) => ({
       undefined,
       rev
     )
+    if (ok && stanzaPrima) {
+      const dopo = get().outline?.rooms.find((r) => idDiNome(r.name) === idDiNome(nuovoNome))?.id
+      if (dopo) rinominaStanzaInMappa(ctx.radice, stanzaPrima, dopo)
+    }
     if (ok && res.mentions.length > 0) {
       set({
         gameNotice:
@@ -2222,6 +2229,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       await get().saveFile(attivo.path)
       return
     }
+    const eraLaRadice = stessoFile(infoStoria(s)?.radice, attivo.path)
     // Gli «Includi» sono relativi: se il file cambia cartella vanno riscritti.
     let testo = attivo.content
     const vecchia = cartellaDi(attivo.path)
@@ -2241,6 +2249,9 @@ export const useStudio = create<StudioState>((set, get) => ({
       return
     }
     await get().refreshTree()
+    // [Studio 1.5.1] La mappa della storia segue la copia (prima le stanze tornavano al
+    // posto automatico).
+    if (eraLaRadice) copiaPosizioni(attivo.path, destinazione)
     // La scheda passa al file nuovo; il vecchio, se era sporco, torna com'è sul disco.
     const nome = nomeFile(destinazione)
     set((cur) => ({
@@ -2273,6 +2284,8 @@ export const useStudio = create<StudioState>((set, get) => ({
       return
     }
     if (!res) return
+    // [Studio 1.5.1] Le mappe di tutte le storie della cartella seguono la copia.
+    copiaPosizioniCartella(res.oldRoot, res.root)
     // Ogni percorso aperto cambia radice; i buffer sporchi sono già nella copia.
     const rimappa = (p: string): string => {
       const v = chiave(res.oldRoot)

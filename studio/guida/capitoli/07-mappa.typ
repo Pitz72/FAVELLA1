@@ -24,7 +24,8 @@ fare anche dalla scheda di una stanza (capitolo 5), con la tastiera.
 - In basso a sinistra ci sono #ui[\+] e #ui[−] per ingrandire e rimpicciolire e un
   pulsante per vedere tutta la mappa; in basso a destra, la mappa in piccolo.
 
-Le stanze si spostano trascinandole: Studio ricorda dove le hai messe, storia per storia.
+Le stanze si spostano trascinandole: Studio ricorda dove le hai messe, storia per storia,
+anche se poi rinomini una stanza o salvi la storia con un altro nome.
 #ui[Riallinea], nella barra sopra la mappa, le ridispone da sole (e dimentica le
 posizioni che avevi scelto).
 

@@ -7,7 +7,7 @@
 // l'app.
 // =============================================================================
 
-#let STUDIO = "1.5.0"
+#let STUDIO = "1.5.1"
 #let MOTORE = "1.6.3"
 #let EDIZIONE = "Seconda edizione · dicembre 2026"
 

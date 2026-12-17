@@ -72,7 +72,8 @@ scritte, invece, si cambiano nel file in cui stanno.
 Il testo usa i colori del manuale: le parole del linguaggio in ciano, i testi fra
 virgolette in verde, i punti in ambra, i commenti (le righe che cominciano con `#`) in
 corsivo grigio. Funziona come un editor normale: #tasto("Ctrl", "F") cerca,
-#tasto("Ctrl", "H") sostituisce, #tasto("Ctrl", "Z") annulla l'ultima cosa scritta.
+#tasto("Ctrl", "H") sostituisce, #tasto("Ctrl", "Z") annulla l'ultima cosa scritta,
+anche dopo che sei passato per un'altra sezione e sei tornato qui.
 
 I pannelli delle altre sezioni cambiano il testo una frase alla volta, e solo quella:
 se sulla stessa riga hai scritto due frasi, o una frase e un commento, l'altra resta

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { loadPositions, savePosition, clearPositions } from '../utils/posizioniMappa'
 import ReactFlow, {
   Background,
   Controls,
@@ -22,41 +23,6 @@ import Finestra from './Finestra'
 import { IconaAllinea, IconaAggiorna, IconaPiu, IconaBersaglio } from './Icone'
 import { Vuoto } from './Elenco'
 import VincibilitaPannello from './VincibilitaPannello'
-
-// Posizioni MANUALI delle stanze, ricordate per STORIA (il file principale) nel
-// localStorage. Il layout automatico vale solo per le stanze senza posizione salvata.
-type PosMap = Record<string, { x: number; y: number }>
-function posKey(path: string | null): string | null {
-  return path ? 'favella.mapPos:' + path.toLowerCase().replace(/\\/g, '/') : null
-}
-function loadPositions(path: string | null): PosMap {
-  const k = posKey(path)
-  if (!k) return {}
-  try {
-    return JSON.parse(localStorage.getItem(k) || '{}') as PosMap
-  } catch {
-    return {}
-  }
-}
-function savePosition(path: string | null, id: string, pos: { x: number; y: number }): void {
-  const k = posKey(path)
-  if (!k) return
-  try {
-    const all = loadPositions(path)
-    all[id] = { x: Math.round(pos.x), y: Math.round(pos.y) }
-    localStorage.setItem(k, JSON.stringify(all))
-  } catch {
-    /* best-effort */
-  }
-}
-function clearPositions(path: string | null): void {
-  const k = posKey(path)
-  try {
-    if (k) localStorage.removeItem(k)
-  } catch {
-    /* best-effort */
-  }
-}
 
 // Direzioni di base di FAVELLA, valide senza dichiarazione (finché l'outline non arriva).
 const DIREZIONI_NATIVE = ['nord', 'sud', 'est', 'ovest']

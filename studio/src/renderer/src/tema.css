@@ -1562,3 +1562,12 @@ input[type='radio'] {
     color: ButtonFace;
   }
 }
+
+/* [Studio 1.5.1] «Hai già scritto qualcosa qui»: la conferma prima di chiudere un modulo. */
+.finestra-conferma {
+  flex-wrap: wrap;
+  margin: 0 var(--s-6) var(--s-3);
+  border: var(--spessore) solid var(--errore-bordo);
+  border-radius: 10px;
+  background: var(--errore-tenue);
+}

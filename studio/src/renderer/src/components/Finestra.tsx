@@ -15,6 +15,10 @@ import { useStudio } from '../store'
 // fuoco scappava se il controllo che lo aveva spariva o si disabilitava. E l'errore di
 // una scrittura fallita (editError) compare QUI, dove si sta lavorando: prima stava
 // dietro il velo, e il modulo si chiudeva perdendo quel che si era scritto.
+//
+// [Studio 1.5.1] Un modulo in cui si è già scritto o scelto qualcosa non si chiude più
+// per sbaglio: Esc o un clic fuori chiedono prima (una seconda Esc conferma). La × e
+// «Annulla» restano immediati: sono una scelta, non un incidente.
 
 const FOCALIZZABILI =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -59,6 +63,27 @@ export default function Finestra({
   const editErrorN = useStudio((s) => s.editErrorN)
   const [erroreAllApertura] = useState(() => useStudio.getState().editErrorN)
   const errore = editError && editErrorN !== erroreAllApertura ? editError : null
+  // Si è già scritto o scelto qualcosa nel modulo? (Un campo cambiato, o un pulsante
+  // premuto nel corpo di una finestra che ha dei campi.)
+  const modificato = useRef(false)
+  const [chiedi, setChiedi] = useState(false)
+  const chiediRef = useRef(false)
+  chiediRef.current = chiedi
+  const tornaRef = useRef<HTMLButtonElement | null>(null)
+  // Esc o clic fuori: chiude subito se non c'è niente da perdere, altrimenti chiede.
+  const tentaChiusura = (): void => {
+    if (!chiudiRef.current) return
+    if (modificato.current && !chiediRef.current) {
+      setChiedi(true)
+      return
+    }
+    chiudiRef.current()
+  }
+  const tentaRef = useRef(tentaChiusura)
+  tentaRef.current = tentaChiusura
+  useEffect(() => {
+    if (chiedi) tornaRef.current?.focus()
+  }, [chiedi])
 
   useEffect(() => {
     const sfondo = sfondoRef.current
@@ -78,7 +103,7 @@ export default function Finestra({
       if (e.key === 'Escape' && chiudiRef.current) {
         e.preventDefault()
         e.stopPropagation()
-        chiudiRef.current()
+        tentaRef.current()
         return
       }
       if (e.key !== 'Tab') return
@@ -118,7 +143,7 @@ export default function Finestra({
       ref={sfondoRef}
       className="finestra-sfondo"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) chiudiRef.current?.()
+        if (e.target === e.currentTarget) tentaRef.current()
       }}
     >
       <div
@@ -129,6 +154,14 @@ export default function Finestra({
         aria-labelledby={id}
         aria-describedby={sottotitolo ? id + '-d' : undefined}
         tabIndex={-1}
+        onInput={() => (modificato.current = true)}
+        onChange={() => (modificato.current = true)}
+        onClick={(e) => {
+          const t = e.target as HTMLElement
+          if (t.closest('.finestra-corpo button') && ref.current?.querySelector('.finestra-corpo input, .finestra-corpo select, .finestra-corpo textarea')) {
+            modificato.current = true
+          }
+        }}
       >
         <header className="finestra-testa">
           <h2 id={id} className="finestra-titolo">
@@ -152,6 +185,17 @@ export default function Finestra({
           <p className="striscia striscia-errore finestra-errore" role="alert">
             {errore}
           </p>
+        )}
+        {chiedi && (
+          <div className="striscia finestra-conferma" role="alert">
+            <span>Hai già scritto qualcosa qui: se chiudi, si perde. (Esc un’altra volta chiude.)</span>
+            <button ref={tornaRef} className="btn btn-quieto btn-piccolo" onClick={() => setChiedi(false)}>
+              Torna al modulo
+            </button>
+            <button className="btn btn-pericolo btn-piccolo" onClick={() => chiudiRef.current?.()}>
+              Chiudi senza scrivere
+            </button>
+          </div>
         )}
         {azioni && <footer className="finestra-azioni">{azioni}</footer>}
       </div>

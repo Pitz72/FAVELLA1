@@ -8,8 +8,32 @@ import { useStudio, stessoPercorso } from '../store'
 import { FAVELLA_LANG_ID, definisciTemi, registraLinguaFavella } from '../monaco/favella-language'
 import { aspettoCorrente, suAspetto, temaMonaco } from '../aspetto'
 import { modificaMinima } from '../utils/modifiche'
+import { chiave } from '../utils/progetto'
+import { monaco as monacoGlobale } from '../monaco/setup'
 
 const MARKER_OWNER = 'favella'
+
+// [Studio 1.5.1] Il testo di ogni file aperto vive in un «modello» di Monaco che resta
+// anche quando l'editor sparisce (si va in un'altra sezione, si cambia scheda): con lui
+// resta la storia degli annullamenti, e Ctrl+Z al ritorno funziona ancora. Prima ogni
+// ritorno alla Storia ricreava il testo da zero e l'annulla ripartiva vuoto.
+const SCHEMA = 'favella-testo'
+
+/** L'indirizzo del modello di un file: uno solo per file, comunque si scriva il percorso. */
+function uriDelFile(percorso: string): string {
+  return `${SCHEMA}://storia/${encodeURIComponent(chiave(percorso))}`
+}
+
+// Un file chiuso (o un progetto lasciato) libera il suo modello: riaprendolo si riparte
+// dal testo su disco, con un annulla nuovo.
+useStudio.subscribe((st, prima) => {
+  if (st.openFiles === prima.openFiles) return
+  // Gli indirizzi si confrontano come li scrive Monaco (Uri.parse normalizza).
+  const aperti = new Set(st.openFiles.map((f) => monacoGlobale.Uri.parse(uriDelFile(f.path)).toString()))
+  for (const m of monacoGlobale.editor.getModels()) {
+    if (m.uri.scheme === SCHEMA && !aperti.has(m.uri.toString())) m.dispose()
+  }
+})
 
 /** Chi ha chiesto al sistema meno animazioni: niente cursore che sfuma, niente scorrimento morbido. */
 const MOTO_RIDOTTO = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -78,7 +102,24 @@ export default function EditorPane(): JSX.Element {
     // anche se nel buffer arrivasse del CRLF, il modello resta in LF e ogni
     // Invio inserisce '\n'. Cintura e bretelle rispetto alla normalizzazione
     // fatta all'apertura del file nello store.
-    editor.getModel()?.setEOL(monaco.editor.EndOfLineSequence.LF)
+    const modello = editor.getModel()
+    modello?.setEOL(monaco.editor.EndOfLineSequence.LF)
+    // Il modello tenuto da prima può essere indietro: mentre l'editor non c'era, un
+    // pannello ha cambiato il testo. Lo si porta al testo di adesso con una modifica sola
+    // (che entra nell'annulla, come le modifiche dei pannelli fatte a editor aperto).
+    const st = useStudio.getState()
+    const voluto = st.openFiles.find((f) => stessoPercorso(f.path, st.activePath))?.content
+    if (modello && voluto !== undefined && modello.getValue() !== voluto) {
+      const cambio = modificaMinima(modello.getValue(), voluto)
+      if (cambio) {
+        const da = modello.getPositionAt(cambio.da)
+        const a = modello.getPositionAt(cambio.a)
+        editor.executeEdits('favella-allinea', [
+          { range: new monaco.Range(da.lineNumber, da.column, a.lineNumber, a.column), text: cambio.testo, forceMoveMarkers: true }
+        ])
+        editor.pushUndoStop()
+      }
+    }
     editor.onDidChangeCursorPosition((e) => setCursor(e.position.lineNumber, e.position.column))
     // Ctrl+S salva tutta la storia: un pannello può aver cambiato più di un file.
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
@@ -224,13 +265,16 @@ export default function EditorPane(): JSX.Element {
 
   return (
     <Editor
-      // key per-percorso: ogni file ha il proprio editor/modello, rimontato al
-      // cambio scheda. defaultValue (NON value): l'editor è "uncontrolled" sul
-      // testo — Monaco possiede il buffer e il cursore, lo store si aggiorna via
-      // onChange. Con `value` controllato il round-trip a ogni tasto resettava il
-      // cursore (testo digitato al contrario). 'path' rimosso per evitare la cache
-      // dei modelli per-URI fra i rimontaggi.
+      // key per-percorso: ogni file ha il proprio editor, rimontato al cambio scheda.
+      // defaultValue (NON value): l'editor è "uncontrolled" sul testo — Monaco possiede
+      // il buffer e il cursore, lo store si aggiorna via onChange. Con `value`
+      // controllato il round-trip a ogni tasto resettava il cursore (testo digitato al
+      // contrario). [Studio 1.5.1] `path` + `keepCurrentModel`: il modello del file (e il
+      // suo annulla, e dove si era arrivati) resta fra un montaggio e l'altro; se il testo
+      // è cambiato nel frattempo lo riallinea handleMount.
       key={active.path}
+      path={uriDelFile(active.path)}
+      keepCurrentModel
       language={active.language}
       defaultValue={active.content}
       theme={temaMonaco(aspettoCorrente())}

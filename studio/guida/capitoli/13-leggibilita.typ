@@ -64,7 +64,9 @@ bordo e il fuoco resta sempre visibile.
   [Menu], [#tasto("↓") apre (sul nome del file), le frecce scorrono, #tasto("Invio")
     sceglie, #tasto("Esc") chiude.],
   [Finestre], [Il fuoco resta dentro la finestra finché è aperta (il resto della pagina
-    non si raggiunge); #tasto("Esc") la chiude e il fuoco torna dov'era.],
+    non si raggiunge); #tasto("Esc") la chiude e il fuoco torna dov'era. Se nel modulo
+    hai già scritto qualcosa, prima chiede: #tasto("Esc") un'altra volta chiude,
+    #ui[Torna al modulo] lascia tutto com'è.],
   [Testo], [#tasto("Tab") rientra il testo: per uscire premi #tasto("Esc") e poi
     #tasto("Tab"), oppure #tasto("Ctrl", "M"). #tasto("F8") va al problema seguente.],
   [Prova], [#tasto("PagSu") e #tasto("PagGiù") nel campo del comando scorrono il

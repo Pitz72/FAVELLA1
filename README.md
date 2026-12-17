@@ -415,12 +415,12 @@ L'evoluzione **non riguarda più il linguaggio**, ma il suo **ecosistema**:
 
 ## ✦ Favella Studio — l'ambiente di scrittura
 
-In [`studio/`](studio/) c'è **Favella Studio 1.5.0**: l'ambiente di scrittura visuale per FAVELLA.
+In [`studio/`](studio/) c'è **Favella Studio 1.5.1**: l'ambiente di scrittura visuale per FAVELLA.
 Cinque sezioni nell'ordine in cui si scrive una storia — **Storia** (il testo), **Mondo** (stanze,
 oggetti, mappa da trascinare, **relazioni**), **Personaggi** (dialoghi), **Regole** (regole, eventi,
 stati, procedure, parole e comandi), **Prova** (la partita con i pulsanti-verbo) — più una finestra
 di gioco a parte per provare la storia come la vedrebbe chi la riceve. Il motore Python è dentro
-l'app (Studio 1.5.0 contiene il motore 1.6.3): non serve installarlo. I pannelli coprono tutte le
+l'app (Studio 1.5.1 contiene il motore 1.6.3): non serve installarlo. I pannelli coprono tutte le
 frasi del linguaggio — dalla presentazione (titolo, prologo, riga di stato, messaggi) agli arrivi,
 alle battute con una condizione, al **pannello Relazioni**, agli oggetti contabili e alle procedure —
 e ogni modifica tocca solo la sua frase, riscritta come l'aveva scritta l'autore. C'è anche il
