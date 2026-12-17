@@ -71,14 +71,18 @@ A destra ci sono tre linguette.
 
 == Fine partita, salvataggi
 
-Quando la storia finisce, sopra il racconto compare l'esito — #ui[Hai vinto], #ui[Hai
-perso] o #ui[La partita è finita] — con #ui[Gioca di nuovo].
+Quando la storia finisce, in fondo al racconto compare l'esito — #ui[Hai vinto], #ui[Hai
+perso] o #ui[La partita è finita] — e accanto al campo del comando #ui[Gioca di nuovo].
+Il campo resta: come dice il motore, si può ancora scrivere #ui[annulla] per
+tornare indietro di un turno, #ui[ricomincia] o #ui[carica].
 
 #ui[Salva] e #ui[Carica], fra i pulsanti o scritti come comandi («salva mattina»,
 «carica mattina»), funzionano come per chi gioca: mettono da parte la partita e la
 riprendono esattamente dov'era. Nella finestra a parte ci sono anche due pulsanti per
 salvare la partita in un file `.favsave` e ricaricarla un altro giorno: utile per provare
-un finale senza rigiocare tutto da capo.
+un finale senza rigiocare tutto da capo. Se nel frattempo hai cambiato la storia, al
+caricamento Studio lo dice: i comandi vengono rigiocati, ma il punto d'arrivo può non
+essere lo stesso.
 
 == Dare la storia a chi gioca
 

@@ -166,6 +166,9 @@ export interface SessionResult {
   state: GameState | null
   // Presenti solo quando ok=false: diagnostiche d'autore (perché non si gioca).
   errors?: Diagnostic[]
+  // [sidecar 0.16] Solo dopo «carica»: la partita rigiocata NON è arrivata allo stato
+  // salvato (la storia, o il motore, è cambiata da allora).
+  diverged?: boolean
 }
 
 // --- Mappa del mondo e Inspector (Fase 4) ---
@@ -249,6 +252,12 @@ export interface Savegame {
   source: string | null
   commands: string[]
   turn: number
+  // [sidecar 0.16 / Studio 1.5] I buffer degli altri file della storia com'erano all'avvio,
+  // l'impronta dello stato (per accorgersi, al caricamento, che la storia è cambiata) e la
+  // versione del motore che ha salvato. Assenti nei salvataggi fatti con Studio 1.4.
+  sources?: Record<string, string> | null
+  fingerprint?: string | null
+  engine?: string
 }
 
 // --- Editor visuali (Fase 6a): outline + serializzazione ---
@@ -259,6 +268,13 @@ export interface OutlineSpan {
   file: string
   line: number
   endLine: number
+  /**
+   * [Studio 1.5, sidecar 0.16] La colonna d'inizio (1-based) e quella subito dopo il punto
+   * finale: con queste si cambia SOLO la frase, anche se sulla riga ce n'è un'altra o un
+   * commento. Le contano i caratteri (code point), come Python.
+   */
+  col?: number
+  endCol?: number
 }
 
 export interface OutlineExit {
@@ -276,14 +292,34 @@ export interface OutlineExit {
   oneWay?: boolean
 }
 
+// [sidecar 0.16] Una descrizione con una condizione («La descrizione del solaio se la
+// lampada è accesa è "…".»): una frase a sé, accanto alla descrizione di base. I pannelli
+// la mostrano e portano alla frase; si cambia nel testo.
+export interface OutlineDescExtra {
+  conditionText: string
+  text: string
+  /** Più varianti («una di:», «in sequenza:»). */
+  variants: boolean
+  span: OutlineSpan | null
+}
+
 export interface OutlineRoom {
   id: string
   name: string
   isStart: boolean
   defSpan: OutlineSpan | null
+  /** La frase della descrizione di BASE (senza «se»); null se non c'è. */
   descSpan: OutlineSpan | null
+  /** C'è almeno una descrizione con una condizione (vedi descExtra). */
   descConditional: boolean
+  /** La descrizione di base ha più varianti («una di:», «in sequenza:»): i pannelli non la riscrivono. */
+  descVariants?: boolean
+  descExtra?: OutlineDescExtra[]
   description: string
+  /** [motore 0.24] «La cantina è buia.»: senza una luce accesa non si vede niente. */
+  dark?: boolean
+  darkSpan?: OutlineSpan | null
+  properties?: OutlineProperty[]
   exits: OutlineExit[]
 }
 
@@ -293,10 +329,13 @@ export interface OutlineProperty {
 }
 
 export interface OutlineLocation {
+  /** L'id della stanza o dell'oggetto; 'inventario' se il giocatore comincia con la cosa. */
   id: string
   name: string
   prep: string | null
   span: OutlineSpan | null
+  /** [sidecar 0.16] La tiene un personaggio («Saverio ha la moneta.»): id è il personaggio. */
+  held?: boolean
 }
 
 export interface OutlineObject {
@@ -308,12 +347,26 @@ export interface OutlineObject {
   carryBonus: number
   carryBonusSpan: OutlineSpan | null
   defSpan: OutlineSpan | null
+  /** La frase della descrizione di BASE (senza «se»); null se non c'è. */
   descSpan: OutlineSpan | null
   descConditional: boolean
+  descVariants?: boolean
+  descExtra?: OutlineDescExtra[]
   description: string
   location: OutlineLocation | null
+  /** [motore 1.3] «X è anche in Y.»: la stessa cosa in più stanze (un muro, il cielo). */
+  alsoIn?: OutlineLocation[]
   properties: OutlineProperty[]
   aliases: OutlineProperty[]
+  /** [motore 1.1] «Il posto della lampada è "…".»: come la si vede finché nessuno la sposta. */
+  initialAppearance?: string | null
+  initialAppearanceSpan?: OutlineSpan | null
+  /** [motore 0.24] «La torcia illumina.»: una fonte di luce. */
+  lightSource?: boolean
+  lightSpan?: OutlineSpan | null
+  /** [motore 1.3] «X è di scena.»: fa parte dell'arredo, non compare negli elenchi. */
+  scenery?: boolean
+  scenerySpan?: OutlineSpan | null
   // [1.6.0 / B1] Oggetto CONTABILE («La pozione, plurale "pozioni", è contabile.»):
   // 'countable' è lo stato, 'plural' la forma plurale dichiarata (null se non contabile).
   // 'countableSpan' ancora la frase di dichiarazione (per toglierla o cambiarla);
@@ -414,22 +467,31 @@ export type SerializeSpec =
       response: string
       consequences: RuleConsequence[]
       thenSay?: string | null
+      lead?: string | null
     }
   | {
       op: 'demon'
-      mode: 'ogni' | 'quando'
+      // 'dopo' = «N turni dopo che …» (un timer che parte da un fatto), con 'n'.
+      mode: DemonMode
+      n?: number
       condition: RuleCondition | null
       response: string
       consequences: RuleConsequence[]
       firstTime?: boolean
       thenSay?: string | null
+      /** «Quando X: …» senza «diventa vera» (facoltativo): si riscrive com'era. */
+      plain?: boolean
+      lead?: string | null
     }
   // Stati & contatori. 'state_decl'/'counter_decl' dichiarano la variabile;
   // 'state_init' (ri)assegna il valore iniziale di uno stato; 'state_values_comment'
   // emette il commento canonico '# valori di X: …' (ignorato dal motore).
-  | { op: 'state_decl'; name: string }
+  // [Studio 1.5] 'intended' = «(voluto)»: lo legge l'interfaccia, non la storia.
+  | { op: 'state_decl'; name: string; intended?: boolean }
   | { op: 'state_init'; name: string; value: string }
-  | { op: 'counter_decl'; name: string }
+  | { op: 'counter_decl'; name: string; intended?: boolean }
+  // [Studio 1.5 / motore 1.5] «X è V quando COND.»: una clausola di uno stato calcolato.
+  | { op: 'computed_state'; name: string; value: string; condition: RuleCondition }
   | { op: 'counter_init'; name: string; value: number }
   // [1.6.0 / Q1] «X resta sempre fra A e B.» — invariante di clamp. min/max sono
   // Operando: l'editor scrive letterali numerici; un estremo dinamico passa intatto.
@@ -441,7 +503,8 @@ export type SerializeSpec =
   // conduce/chiude, condizione e conseguenze opzionali).
   | { op: 'npc_decl'; name: string }
   | { op: 'dialogue_start'; name: string; node: string }
-  | { op: 'node_line'; speaker: string; node: string; line: string }
+  // [Studio 1.5] 'condition' = battuta condizionale («… dice "…" se COND.»).
+  | { op: 'node_line'; speaker: string; node: string; line: string; condition?: RuleCondition | null }
   | {
       op: 'dialogue_option'
       node: string
@@ -460,6 +523,35 @@ export type SerializeSpec =
   // [1.6.0 / C1] Procedura nominata: 'Definisci "…" come: <cons> e adesso <cons>.'.
   // 'consequences' riusa la shape delle conseguenze delle regole.
   | { op: 'procedure_def'; name: string; consequences: RuleConsequence[] }
+  // [Studio 1.5 / motore 1.5] «Quando il giocatore entra in X [per la prima volta] [se …]: …».
+  | ({
+      op: 'arrival'
+      name: string
+      firstTime?: boolean
+      condition?: RuleCondition | null
+      response: string
+      consequences: RuleConsequence[]
+    } & CodaEsito)
+  // [Studio 1.5 / motore 1.3] «Se chiedi a X di "…" [oppure "…"] [se …]: …».
+  | ({
+      op: 'topic'
+      npcName: string
+      keys: string[]
+      condition?: RuleCondition | null
+      response: string
+      consequences: RuleConsequence[]
+    } & CodaEsito)
+  // [Studio 1.5] La presentazione e le impostazioni della storia.
+  | { op: 'title' | 'author' | 'prologue' | 'ifid' | 'status_line'; text: string }
+  | { op: 'message'; key: string; text: string }
+  | { op: 'text_def'; name: string; text: string }
+  | { op: 'anonymous_exits' | 'demons_end_turn' }
+  | { op: 'free_verb'; word: string }
+  // [Studio 1.5] Altre frasi sugli oggetti.
+  | { op: 'light_source' | 'scenery' | 'inventory_start'; name: string }
+  | { op: 'also_in'; name: string; prep: string; place: string }
+  | { op: 'npc_holds'; npc: string; name: string }
+  | { op: 'initial_appearance'; name: string; text: string }
 
 export interface SerializeResult {
   ok: boolean
@@ -527,7 +619,15 @@ export type Operando =
   | { kind: 'var'; name: string }
   | { kind: 'rand'; min: number; max: number }
 
-export type RuleCondition =
+// [sidecar 0.16] Ogni nodo (condizione o conseguenza) porta anche 'text': la sua frase
+// .fav canonica. I pannelli lo mostrano per le forme che non hanno un controllo loro; chi
+// lo riscrive lo ignora (fa fede la struttura). Una forma che questa versione non conosce
+// arriva comunque col suo testo, e si riscrive com'era.
+interface ConTesto {
+  text?: string
+}
+
+export type RuleCondition = (
   | { op: 'has'; id: string; name: string }
   | { op: 'prop'; id: string; name: string; prop: string }
   | { op: 'var'; name: string; value: string; kind: 'stato' | 'contatore' }
@@ -538,16 +638,52 @@ export type RuleCondition =
   | { op: 'varEq'; name: string; other: string }
   // [v1.0.0 / Tema 2c] probabilità: «càpita (N su M)».
   | { op: 'chance'; num: number; den: number }
+  // [motore 1.3] dove sta una cosa o un personaggio: «X è in Y», «X è qui».
+  // place: id di una stanza/contenitore, oppure 'qui' | 'inventario' | 'nulla'.
+  | { op: 'objIn'; id: string; name: string; place: string; placeName: string }
+  // [motore 1.3] «il personaggio ha X».
+  | { op: 'npcHas'; npc: string; npcName: string; id: string; name: string }
+  // [motore 1.6 / B1] scorte di un contabile: «il giocatore ha almeno 2 pozioni»,
+  // «non restano pozioni» (cmp '==' e value 0). 'name' è la forma plurale.
+  | { op: 'stock'; id: string; name: string; cmp: '==' | '>=' | '>' | '<'; value: number }
+  // [motore 1.6 / B3] una relazione: «il giocatore si fida di Saverio», «qualcuno si
+  // fida del giocatore». a/b: id, 'giocatore', oppure i quantificatori 'qualcuno'/'qualcosa'.
+  | RelationRef
+  // La negazione: infissa dove la grammatica la offre («non ha», «non è»…), altrimenti
+  // «non ( … )» (un gruppo, un confronto).
   | { op: 'not'; term: RuleCondition }
   | { op: 'and'; terms: RuleCondition[] }
   | { op: 'or'; terms: RuleCondition[] }
   | { op: 'unknown' }
+) &
+  ConTesto
+
+// [motore 1.6 / B3] Il riferimento a una coppia di una relazione, in una condizione o in
+// una conseguenza ('remove' = «non … più»). aName/bName sono le forme a metà frase.
+export interface RelationRef {
+  op: 'relation'
+  a: string
+  b: string
+  aName: string
+  bName: string
+  rel: string
+  base: string
+  prep: string | null
+  remove?: boolean
+}
+
+/** Come cambia un contatore. [motore 1.3] moltiplica, dividi (intera), modulo (il resto). */
+export type CountMode = 'aumenta' | 'diminuisci' | 'diventa' | 'moltiplica' | 'dividi' | 'modulo'
 
 // Conseguenza eseguibile (catena «e adesso …»).
-export type RuleConsequence =
+export type RuleConsequence = (
   | { op: 'prop'; id: string; name: string; prop: string }
+  // [motore 1.3] togliere una proprietà: «il panno non è più bagnato».
+  | { op: 'unprop'; id: string; name: string; prop: string }
   | { op: 'var'; name: string; value: string; kind: 'stato' | 'contatore' }
-  | { op: 'count'; name: string; mode: 'aumenta' | 'diminuisci' | 'diventa'; value: Operando }
+  | { op: 'count'; name: string; mode: CountMode; value: Operando }
+  // [motore 1.3] «la forza resta fra 0 e 10» (riporta il contatore nell'intervallo, adesso).
+  | { op: 'limit'; name: string; min: Operando; max: Operando }
   // In scrittura (6c.3) il builder calcola la preposizione concordata e passa
   // prep/place (come l'op 'position'); in lettura restano assenti (il sidecar
   // ripiega su dest/destName). dest: id stanza/oggetto, o 'inventario'/'nulla'.
@@ -565,6 +701,14 @@ export type RuleConsequence =
   | { op: 'pick'; name: string; values: string[]; kind: 'stato' | 'contatore' }
   // [v1.0.0 / Tema 4a] buio commutabile di una stanza: «la radura diventa buia/illuminata».
   | { op: 'dark'; room: string; name: string; dark: boolean }
+  // [motore 1.3] un'uscita che si apre («la cucina collega est a il pozzo») o si chiude
+  // («la cucina non collega più est») in partita.
+  | { op: 'link'; room: string; name: string; direction: string; dest: string; destName: string }
+  | { op: 'unlink'; room: string; name: string; direction: string }
+  // [motore 1.3] un oggetto passa a un personaggio: «Saverio ha la mela».
+  | { op: 'give'; npc: string; npcName: string; id: string; name: string }
+  // [motore 1.6 / B3] una coppia di una relazione nasce o sparisce.
+  | RelationRef
   // [1.6.0 / C1] Esegue una procedura nominata: «esegui <procedura>» (nome bare).
   | { op: 'callProc'; name: string }
   // [v1.0.0 / A5] movimento di un personaggio: «la guardia va in corridoio» (dest fissa)
@@ -580,20 +724,28 @@ export type RuleConsequence =
       place?: string
     }
   | { op: 'unknown' }
+) &
+  ConTesto
 
 export interface RuleTarget {
-  kind: 'object' | 'direction'
-  id: string
+  // [motore 1.3] 'category' = «qualcosa» / «qualcosa di pesante» (anche come secondo
+  // bersaglio: «metti qualcosa in qualcosa di aperto»). Allora 'name'/'secondaryName' sono
+  // già la forma da scrivere e 'category'/'secondaryCategory' la parola («pesante», '' per
+  // «qualcosa» e basta, null se quel lato è un oggetto preciso).
+  kind: 'object' | 'direction' | 'category'
+  id: string | null
   name: string
   prep: string | null
   secondaryId: string | null
   secondaryName: string | null
+  category?: string | null
+  secondaryCategory?: string | null
 }
 
 // Bersaglio in SCRITTURA (op 'rule'): solo i campi che il serializzatore emette
 // (niente id, che servono solo in lettura per l'identità).
 export interface SerializeRuleTarget {
-  kind: 'object' | 'direction'
+  kind: 'object' | 'direction' | 'category'
   name: string
   prep: string | null
   secondaryName: string | null
@@ -618,6 +770,8 @@ export interface WorldWords {
   modeSpan: OutlineSpan | null
   verbs: WordsVerb[]
   synonyms: WordsSynonym[]
+  // [sidecar 0.16 / motore 1.5] «"esamina" non fa passare il tempo.»
+  freeVerbs?: { word: string; span: OutlineSpan | null }[]
   errors: Diagnostic[]
 }
 
@@ -629,6 +783,9 @@ export type RulePhase = 'invece' | 'prima' | 'dopo'
 export interface CodaEsito {
   thenSay?: string | null
   stops?: boolean
+  /** [sidecar 0.16] «adesso» / «e adesso» davanti alla prima conseguenza di un ramo senza
+   * «dire» (facoltativo): si riscrive com'era. */
+  lead?: string | null
 }
 
 // [motore 1.3] Il ramo «altrimenti» di una regola con condizione.
@@ -662,23 +819,54 @@ export interface GameEvent {
   response: string
   consequences: RuleConsequence[]
   thenSay?: string | null // [motore 1.5]
+  lead?: string | null
 }
 
 // [Livello 8] Demone (sentinella): sorveglia una condizione a ogni turno e scatta
 // da solo. 'ogni' = ogni turno in cui è vera; 'quando' = appena diventa vera (a ogni passaggio da falsa a vera).
+// 'ogni' = «Ogni turno se …»; 'quando' = «Quando … [diventa vera]»; 'dopo' = «N turni
+// dopo che …» (un timer che parte quando la condizione diventa vera).
+export type DemonMode = 'ogni' | 'quando' | 'dopo'
+
 export interface Demon {
   span: OutlineSpan | null
-  mode: 'ogni' | 'quando'
+  mode: DemonMode
+  /** [motore 1.3] Solo con 'dopo': quanti turni dopo. */
+  n?: number
+  /** «Quando X: …» scritto senza «diventa vera». */
+  plain?: boolean
   condition: RuleCondition | null
   response: string
   consequences: RuleConsequence[]
   firstTime?: boolean // [motore 1.5] solo con 'quando': una volta in tutta la partita
   thenSay?: string | null // [motore 1.5]
+  lead?: string | null
+}
+
+// [sidecar 0.16 / motore 1.5] Un arrivo: «Quando il giocatore entra in X [per la prima
+// volta] [se …]: …». Scatta quando il giocatore arriva nella stanza, prima che sia descritta.
+export interface Arrival extends CodaEsito {
+  span: OutlineSpan | null
+  room: string
+  name: string
+  firstTime?: boolean
+  condition: RuleCondition | null
+  response: string
+  consequences: RuleConsequence[]
 }
 
 export interface RulesMenu {
   verbs: string[]
-  objects: { id: string; name: string; kind: ObjectKind }[]
+  // [sidecar 0.16] I comandi dichiarati dall'autore («"lancia" è un comando.») e, fra
+  // tutti, quelli senza oggetto.
+  authorVerbs?: string[]
+  intransitiveVerbs?: string[]
+  // [sidecar 0.16] Gli stati calcolati (si leggono nelle condizioni, non si assegnano) e
+  // i nomi di stati e contatori come li scrive l'autore («la sete»).
+  computedStates?: string[]
+  variableNames?: Record<string, string>
+  // 'countable'/'plural': un oggetto contabile e la sua forma plurale dichiarata.
+  objects: { id: string; name: string; kind: ObjectKind; countable?: boolean; plural?: string | null }[]
   rooms: { id: string; name: string }[]
   directions: string[]
   states: string[]
@@ -687,7 +875,7 @@ export interface RulesMenu {
   // dropdown del valore-stato nel builder di regole. Mappa id-stato -> valori.
   stateValues: Record<string, string[]>
   // [1.6.0 / B3] Relazioni dichiarate (per le conseguenze/condizioni di relazione).
-  relations?: { name: string; locution: string; arity: RelationArity; reciprocal: boolean; prep: string | null }[]
+  relations?: { name: string; locution: string; arity: RelationArity; reciprocal: boolean; prep: string | null; base?: string }[]
   // [1.6.0 / C1] I nomi delle procedure nominate, per la conseguenza «esegui …».
   procedures?: string[]
 }
@@ -706,6 +894,8 @@ export interface WorldRules {
   rules: Rule[]
   events: GameEvent[]
   demons: Demon[]
+  // [sidecar 0.16] Gli arrivi («Quando il giocatore entra in …»).
+  arrivals?: Arrival[]
   menu: RulesMenu
   // [1.6.0 / C1] Le procedure nominate con il loro corpo (assente/ vuoto se nessuna).
   procedures?: ProcedureDef[]
@@ -724,6 +914,8 @@ export interface VarState {
   declSpan: OutlineSpan | null
   values: string[]
   valuesComment: { span: OutlineSpan | null; values: string[] } | null
+  /** [sidecar 0.16] «(voluto)»: lo legge l'interfaccia, non la storia (niente avviso «mai letto»). */
+  intended?: boolean
 }
 
 // [1.6.0 / Q1] L'invariante di clamp di un contatore: «La X resta sempre fra A e B.».
@@ -744,6 +936,8 @@ export interface VarCounter {
   initialSpan: OutlineSpan | null
   // [1.6.0 / Q1] Invariante di clamp dichiarata (null se il contatore non ne ha).
   clamp?: ClampInvariant | null
+  /** [sidecar 0.16] «(voluto)». */
+  intended?: boolean
 }
 
 // [1.6.0 / C2] Uno STATO CALCOLATO («La protezione è attiva quando …»): il suo
@@ -754,6 +948,9 @@ export interface VarComputed {
   name: string
   values: string[]
   spans: OutlineSpan[]
+  // [sidecar 0.16] Ogni clausola «X è V quando C», nell'ordine del testo (vince la prima
+  // vera): il valore, la condizione (struttura e testo) e la sua frase.
+  clauses?: { value: string; condition: RuleCondition | null; conditionText: string; span: OutlineSpan | null }[]
 }
 
 export interface WorldVariables {
@@ -899,12 +1096,38 @@ export interface DialogueOptionView {
 
 // Un nodo del grafo di dialogo: la battuta dell'NPC ('line') + le opzioni del
 // giocatore. 'speaker' è l'NPC che vi parla (dalla frase «X al nodo "n" dice …»).
+// [sidecar 0.16] Una battuta di un nodo. Senza condizione è quella di base; con una
+// condizione vale solo quando è vera (vince la prima vera, la base fa da ripiego).
+export interface DialogueLine {
+  text: string
+  condition: RuleCondition | null
+  conditionText: string
+  speaker: { id: string; name: string }
+  span: OutlineSpan | null
+}
+
 export interface DialogueNode {
   label: string
   speaker: { id: string; name: string } | null
+  /** La battuta di base (senza «se») e la sua frase. */
   line: string
   lineSpan: OutlineSpan | null
+  /** [sidecar 0.16] TUTTE le battute del nodo, anche quelle con una condizione. */
+  lines?: DialogueLine[]
   options: DialogueOptionView[]
+}
+
+// [sidecar 0.16 / motore 1.3] Un argomento di conversazione: «Se chiedi a X di "…": …».
+// Il giocatore scrive «chiedi a X di …»; vince la prima risposta la cui condizione è vera.
+export interface DialogueTopic extends CodaEsito {
+  span: OutlineSpan | null
+  npc: string
+  npcName: string
+  keys: string[]
+  condition: RuleCondition | null
+  response: string
+  consequences: RuleConsequence[]
+  thenSay?: string | null
 }
 
 // Un personaggio (NPC). 'startNode' è l'etichetta del nodo d'ingresso del dialogo.
@@ -916,22 +1139,51 @@ export interface DialogueNpc {
   startSpan: OutlineSpan | null
 }
 
-export interface DialoguesMenu {
+// [sidecar 0.16] Lo stesso menu delle regole (oggetti, stanze, stati, relazioni,
+// procedure…), più i personaggi e le etichette dei nodi.
+export interface DialoguesMenu extends RulesMenu {
   npcs: { id: string; name: string }[]
   nodeLabels: string[]
-  objects: { id: string; name: string; kind: ObjectKind }[]
-  rooms: { id: string; name: string }[]
-  directions: string[]
-  states: string[]
-  counters: string[]
-  stateValues: Record<string, string[]>
 }
 
 export interface WorldDialogues {
   ok: boolean
   npcs: DialogueNpc[]
   nodes: DialogueNode[]
+  // [sidecar 0.16] Gli argomenti di conversazione («Se chiedi a X di …»).
+  topics?: DialogueTopic[]
   menu: DialoguesMenu
+  errors: Diagnostic[]
+}
+
+// --- [sidecar 0.16 / Studio 1.5] La presentazione e le impostazioni della storia ---
+
+export interface StoryField {
+  value: string
+  span: OutlineSpan | null
+}
+export interface StorySwitch {
+  on: boolean
+  span: OutlineSpan | null
+}
+export interface WorldStory {
+  ok: boolean
+  title: StoryField | null
+  author: StoryField | null
+  prologue: StoryField | null
+  ifid: StoryField | null
+  /** «La riga di stato è "…".»: una riga sempre in vista, con i segnaposto [nome]. */
+  statusLine: StoryField | null
+  /** I messaggi del motore che la storia ridefinisce («Il messaggio "non capisco" è "…".»). */
+  messages: { key: string; text: string; span: OutlineSpan | null }[]
+  /** Tutti i messaggi ridefinibili, col testo che il motore usa se non lo si cambia. */
+  messageKeys: { key: string; default: string }[]
+  /** I testi con un nome («Il testo "saluto" è "…".»), da richiamare con [saluto]. */
+  texts: { name: string; text: string; span: OutlineSpan | null }[]
+  /** «Le uscite nominano solo le stanze visitate.» */
+  anonymousExits: StorySwitch
+  /** «I demoni guardano la fine del turno.» */
+  demonsEndOfTurn: StorySwitch
   errors: Diagnostic[]
 }
 

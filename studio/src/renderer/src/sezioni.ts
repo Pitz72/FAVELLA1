@@ -61,7 +61,8 @@ export const SEZIONI: DefSezione[] = [
     sotto: [
       { tab: 'regole', titolo: 'Regole ed eventi', aiuto: 'Invece di…, ogni turno…' },
       { tab: 'stati', titolo: 'Stati e contatori', aiuto: 'Ciò che il mondo ricorda' },
-      { tab: 'parole', titolo: 'Parole e comandi', aiuto: 'Verbi inventati, sinonimi, come comanda chi gioca' }
+      { tab: 'parole', titolo: 'Parole e comandi', aiuto: 'Verbi inventati, sinonimi, come comanda chi gioca' },
+      { tab: 'presentazione', titolo: 'Presentazione', aiuto: 'Titolo, autore, prologo, riga di stato, messaggi del motore' }
     ]
   },
   {

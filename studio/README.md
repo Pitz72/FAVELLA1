@@ -174,9 +174,19 @@ marca da `branding/icone/`. Il motore Python va prima congelato con PyInstaller 
       va lanciato su Windows (vedi PACKAGING.md). **+ Autoformat (↕ Riordina)** e **drag mappa
       persistente**: l'IDE è completo.
 
-## Allineamento al linguaggio (FAVELLA 1.6.0)
+## Allineamento al linguaggio (FAVELLA 1.6.3)
 
-Il motore vivo importato dal sidecar è a **v1.6.0** (sidecar 0.15.0): compilare, **▶ Giocare**
+Dalla **1.5.0** il motore dentro Studio è il **v1.6.3** (sidecar 0.16.0), e i pannelli
+coprono tutte le frasi del linguaggio: la presentazione (titolo, autore, prologo, IFID,
+riga di stato, messaggi, testi), gli arrivi, i demoni «dopo N turni», le battute con una
+condizione e gli argomenti dei dialoghi, le stanze buie, «illumina», «di scena», «è anche
+in», il posto iniziale, e tutte le conseguenze (moltiplica, dividi, limita, collega,
+scollega, dai, relazioni, segnali). Ogni modifica tocca **solo la sua frase** (gli span
+hanno le colonne) e viene rifiutata se nel frattempo il testo è cambiato; riaprire e
+salvare una regola senza cambiare niente lascia il testo identico. Le novità, una per
+una, sono nel [CHANGELOG](CHANGELOG.md).
+
+Prima della 1.5.0 il motore era a **v1.6.0** (sidecar 0.15.0): compilare, **▶ Giocare**
 ed **📦 Esportare** funzionano su qualunque storia 1.6.0, comprese le frasi nuove —
 l'invariante di clamp, le connessioni «senza ritorno», le relazioni di prima classe, le
 procedure nominate e gli oggetti contabili. Dalla **1.4.0** tutti questi costrutti hanno il

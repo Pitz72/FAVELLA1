@@ -388,6 +388,12 @@ a {
   background: var(--accento-bordo);
   color: var(--testo-titolo);
 }
+/* [Studio 1.5] Ad alto contrasto il bordo d'accento è pieno: il testo selezionato
+   diventava illeggibile (1,25:1). Qui fondo d'accento e testo «su accento». */
+:root[data-contrasto='alto'] ::selection {
+  background: var(--accento);
+  color: var(--su-accento);
+}
 
 /* Il fuoco si vede sempre, in ogni aspetto. */
 :focus {
@@ -399,23 +405,24 @@ a {
   border-radius: var(--r-1);
 }
 
+/* [Studio 1.5] Barre di scorrimento che si vedono (prima 1,4:1 sul fondo). */
 ::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--linea);
+  background: var(--linea-campo);
   border-radius: var(--r-tondo);
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--linea-campo);
+  background: var(--testo-3);
   background-clip: padding-box;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
@@ -638,12 +645,8 @@ textarea {
   color: var(--testo);
 }
 
-input[type='text'],
-input[type='search'],
-input[type='number'],
-input:not([type]),
-select,
-textarea {
+/* I campi di Studio: non quelli interni dell'editor di testo (la ricerca di Monaco). */
+:where(input[type='text'], input[type='search'], input[type='number'], input:not([type]), select, textarea):not(.monaco-editor *) {
   min-height: var(--h-controllo);
   width: 100%;
   min-width: 0;
@@ -689,21 +692,16 @@ textarea:hover:not(:disabled) {
   border-color: var(--testo-3);
 }
 
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-input:focus,
-select:focus,
-textarea:focus {
-  outline: none;
-  border-color: var(--fuoco);
-  box-shadow: 0 0 0 3px var(--fuoco-alone);
-}
-:root[data-contrasto='alto'] input:focus,
-:root[data-contrasto='alto'] select:focus,
-:root[data-contrasto='alto'] textarea:focus {
-  outline: 3px solid var(--fuoco);
+/* [Studio 1.5] Il fuoco di un campo è un anello pieno nel colore del fuoco, in ogni
+   aspetto (prima, fuori dall'alto contrasto, era un alone a 1,4–2:1 e un bordo che
+   cambiava appena). Le caselle di spunta tengono l'anello generale di :focus-visible. */
+:where(input:not([type='checkbox']):not([type='radio']), select, textarea):not(.monaco-editor *):focus {
+  outline: 2px solid var(--fuoco);
   outline-offset: 1px;
+  border-color: var(--fuoco);
+}
+:root[data-contrasto='alto'] :where(input, select, textarea):not(.monaco-editor *):focus {
+  outline-width: 3px;
 }
 
 input[aria-invalid='true'],
@@ -1050,6 +1048,10 @@ input[type='radio'] {
   outline: none;
   box-shadow: inset 0 0 0 2px var(--fuoco);
 }
+/* [Studio 1.5] Il fuoco resta visibile anche col puntatore sopra la voce. */
+.voce-menu:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--fuoco) !important;
+}
 .voce-menu:hover:not(:disabled) {
   box-shadow: none;
 }
@@ -1214,10 +1216,17 @@ input[type='radio'] {
 }
 .avviso-segno {
   flex: 0 0 auto;
-  width: 10px;
-  height: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--accento);
+  color: var(--superficie-0);
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
 }
 .avviso-ok .avviso-segno {
   background: var(--ok);
@@ -1479,4 +1488,77 @@ input[type='radio'] {
   justify-content: flex-end;
   gap: var(--s-2);
   margin-top: var(--s-2);
+}
+
+/* [Studio 1.5] Un controllo «momentaneamente fermo» (aria-disabled): resta raggiungibile e
+   tiene il fuoco, ma si vede che adesso non risponde. */
+[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+/* [Studio 1.5] Le finestre di dialogo reggono una finestra piccola o uno zoom forte:
+   se non ci stanno, scorre tutta la finestra (non solo il suo corpo, che restava di
+   poche righe fra testata e pulsanti). */
+.finestra-sfondo {
+  overflow-y: auto;
+}
+.finestra {
+  margin: auto;
+}
+.finestra-errore {
+  margin: 0 var(--s-6) var(--s-3);
+}
+@media (max-height: 560px) {
+  .finestra {
+    max-height: none;
+  }
+  .finestra-corpo {
+    overflow: visible;
+  }
+  .finestra-sottotitolo {
+    font-size: var(--t-s);
+  }
+}
+
+/* [Studio 1.5] Colori forzati di Windows (Contrasto elevato): il sistema sceglie i colori,
+   ma i bordi dei pulsanti, l'anello del fuoco e la voce scelta devono restare visibili
+   (prima molti erano fatti solo di sfondo, e sparivano). */
+@media (forced-colors: active) {
+  .btn,
+  .btn-icona,
+  .pg-btn,
+  .risposta,
+  .gw-option,
+  .linguetta,
+  .voce-menu,
+  .objed-seg > button,
+  .scelta-segmenti > button,
+  .avviso,
+  .finestra {
+    border: 1px solid ButtonText;
+  }
+  .objed-seg > button.on,
+  .scelta-segmenti > button.on,
+  .linguetta[aria-selected='true'],
+  .navigazione button[aria-current='page'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  :focus-visible {
+    outline: 3px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  [aria-disabled='true'],
+  :disabled {
+    color: GrayText;
+    border-color: GrayText;
+  }
+  .avviso-segno,
+  .interruttore-binario {
+    forced-color-adjust: none;
+    background: ButtonText;
+    color: ButtonFace;
+  }
 }

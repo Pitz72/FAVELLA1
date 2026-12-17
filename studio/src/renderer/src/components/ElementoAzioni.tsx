@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useStudio, infoStoria } from '../store'
 import type { ReferencesResult } from '../../../shared/protocol'
-import { idDiNome } from '../utils/posizione'
+import { idDiNome, accordaAggettivo } from '../utils/posizione'
 import { nomeFile } from '../utils/progetto'
 import Finestra from './Finestra'
 import { IconaCestino } from './Icone'
@@ -90,23 +90,35 @@ export function EliminaElemento({
   const [aperta, setAperta] = useState(false)
   const [dati, setDati] = useState<ReferencesResult | null>(null)
   const [lavoro, setLavoro] = useState(false)
+  // La revisione del testo su cui il motore ha trovato le frasi: se nel frattempo il testo
+  // cambia, l'eliminazione non scrive niente (le righe potrebbero essere altre).
+  const revRiferimenti = useRef(-1)
+  const richiesta = useRef(0)
 
   const apri = async (): Promise<void> => {
     setDati(null)
     setAperta(true)
-    setDati(await riferimenti(nome))
+    const mia = ++richiesta.current
+    const rev = useStudio.getState().revisione
+    const r = await riferimenti(nome)
+    // Una risposta lenta per un altro elemento non riempie questa finestra.
+    if (mia !== richiesta.current) return
+    revRiferimenti.current = rev
+    setDati(r)
   }
   const chiudi = (): void => {
+    richiesta.current++
     setAperta(false)
     setDati(null)
   }
   const conferma = async (): Promise<void> => {
     if (!dati?.ok) return
     setLavoro(true)
-    const etichetta = `«${nome}» eliminat${tipo === 'stanza' ? 'a' : 'o'}`
+    const etichetta = `«${nome}» ${accordaAggettivo(nome, 'eliminato')}`
     const ok = await eliminaFrasi(
       dati.items.map((i) => i.span),
-      etichetta
+      etichetta,
+      revRiferimenti.current
     )
     setLavoro(false)
     if (ok) {

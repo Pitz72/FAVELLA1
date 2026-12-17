@@ -20,6 +20,7 @@ import type {
   WorldRelations,
   WorldDialogues,
   WorldWords,
+  WorldStory,
   WorldWinnability,
   StoryReorderResult,
   RenameResult,
@@ -48,6 +49,10 @@ const api = {
   /** Forza un riavvio del sidecar. */
   restartSidecar(): Promise<void> {
     return ipcRenderer.invoke('sidecar:restart')
+  },
+  /** [Studio 1.5] Il perché dell'ultimo stato del motore (es. perché non parte). */
+  sidecarDetail(): Promise<string> {
+    return ipcRenderer.invoke('sidecar:detail')
   },
   /** Ultime righe di stderr del motore (traceback Python), per la diagnostica. */
   sidecarLastError(): Promise<string> {
@@ -129,9 +134,17 @@ const api = {
   worldWinnability(path?: string, source?: string, sources?: Fonti): Promise<WorldWinnability> {
     return ipcRenderer.invoke('rpc', 'world.winnability', path ? { path, source, sources } : {})
   },
-  /** Genera la frase .fav canonica da una specifica strutturata (round-trip, scrittura). */
-  serializeStatement(spec: SerializeSpec): Promise<SerializeResult> {
-    return ipcRenderer.invoke('rpc', 'outline.serialize', spec)
+  /** [Studio 1.5] La presentazione e le impostazioni della storia (titolo, autore, IFID…). */
+  worldStory(path?: string, source?: string, sources?: Fonti): Promise<WorldStory> {
+    return ipcRenderer.invoke('rpc', 'world.story', path ? { path, source, sources } : {})
+  },
+  /**
+   * Genera la frase .fav canonica da una specifica strutturata (round-trip, scrittura).
+   * [Studio 1.5] Con la storia (`path`, e i buffer non salvati) la frase si scrive nello
+   * stile dell'autore: «aumenta la sete» e non «aumenta sete», «sulla plancia» e non «in plancia».
+   */
+  serializeStatement(spec: SerializeSpec, path?: string, source?: string, sources?: Fonti): Promise<SerializeResult> {
+    return ipcRenderer.invoke('rpc', 'outline.serialize', path ? { ...spec, path, source, sources } : spec)
   },
   /** [Autoformat] Riordino canonico del sorgente di un file singolo. */
   reorderSource(path: string, source?: string): Promise<ReorderResult> {
@@ -211,7 +224,11 @@ const api = {
   },
   /** Il main chiede al renderer di gestire la chiusura (guardia file non salvati). */
   onRequestClose(callback: () => void): () => void {
-    const handler = (): void => callback()
+    // [Studio 1.5] Prima di tutto: «ricevuto». Se il main non lo sente, chiede lui.
+    const handler = (): void => {
+      ipcRenderer.send('app:close-ack')
+      callback()
+    }
     ipcRenderer.on('app:request-close', handler)
     return () => ipcRenderer.removeListener('app:request-close', handler)
   },
@@ -251,6 +268,16 @@ const api = {
   /** Apre il dialog di sistema per scegliere una cartella-progetto. */
   openProject(): Promise<OpenedProject | null> {
     return ipcRenderer.invoke('project:open')
+  },
+  /** [Studio 1.5] La storia passata dal sistema (doppio clic su un .fav), se ce n'è una. */
+  openRequestedStory(): Promise<(OpenedProject & { openPath: string }) | null> {
+    return ipcRenderer.invoke('project:openRequested')
+  },
+  /** [Studio 1.5] Il sistema chiede di aprire una storia mentre Studio è già aperto. */
+  onStoryRequested(callback: () => void): () => void {
+    const handler = (): void => callback()
+    ipcRenderer.on('app:file-da-aprire', handler)
+    return () => ipcRenderer.removeListener('app:file-da-aprire', handler)
   },
   /** Apre una storia (.fav): la sua cartella diventa il progetto e il file si apre. */
   openStoryFile(): Promise<(OpenedProject & { openPath: string }) | null> {

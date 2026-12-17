@@ -20,6 +20,7 @@
 import sys
 import io
 import json
+from favella_utils import QUADRA_APERTA, QUADRA_CHIUSA
 import traceback
 import contextlib
 
@@ -45,8 +46,10 @@ try:
     # moduli propri, fuori dal nucleo del compilatore.
     from strumenti_ide import (analizza_outline, analizza_regole, analizza_variabili,
                                analizza_relazioni, analizza_dialoghi, analizza_parole,
+                               analizza_presentazione,
                                riordina_sorgente, riordina_storia, rinomina_entita,
-                               riferimenti_entita, sorgenti_vive, serializza_frase)
+                               riferimenti_entita, sorgenti_vive, serializza_frase,
+                               diagnostiche, mondo_in_sola_lettura, stile_di)
     from esportazione import esporta_html
     # [1.6.0] Analisi statica di vincibilità (grafo della vittoria), riusata dall'IDE.
     import collaudo
@@ -58,7 +61,7 @@ try:
 except Exception as _e:  # pragma: no cover - solo ambiente rotto
     _ENGINE_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
     VERSIONE_MOTORE = "sconosciuta"  # il motore non è importabile
-VERSIONE_SIDECAR = "0.15.0"  # Studio: grafo di vincibilità (world.winnability) + computed/quantità/procedure negli analizzatori
+VERSIONE_SIDECAR = "0.16.0"  # Studio 1.5: contesto d'analisi in cache, arrivi/argomenti/presentazione (world.story), stile dell'autore nel serializzatore
 
 
 # ==============================================================================
@@ -112,7 +115,9 @@ def rpc_compile(params):
     if not percorso:
         raise ValueError("Parametro 'path' mancante per 'compile'.")
     sorgente = params.get("source")  # None ⇒ legge da disco
-    return analizza_file_strutturato(percorso, sorgente=sorgente)
+    # [Studio 1.5] Dal contesto in cache (strumenti_ide._contesto): la stessa
+    # compilazione serve poi a tutti i pannelli, finché il testo non cambia.
+    return diagnostiche(percorso, sorgente)
 
 
 # ==============================================================================
@@ -291,12 +296,27 @@ def rpc_session_save(_params):
         raise ValueError("Nessuna partita da salvare.")
     comandi = [h["command"] for h in _SESSIONE.history if h["command"] is not None]
     return {
-        "version": 1,
+        "version": 2,
         "path": _SESSIONE.path,
         "source": _SESSIONE.source,
+        # [Studio 1.5] I buffer degli altri file della storia com'erano all'avvio (una
+        # storia a più file non ancora salvata si ricarica uguale) e l'IMPRONTA dello
+        # stato: al caricamento dice se la storia, nel frattempo, è cambiata. Dalla
+        # 1.6.3 l'impronta vede anche le relazioni e le scorte dei contabili.
+        "sources": _SESSIONE.sources,
+        "fingerprint": _impronta(_SESSIONE.mondo),
+        "engine": VERSIONE_MOTORE,
         "commands": comandi,
         "turn": getattr(_SESSIONE.mondo, "turno_corrente", 0),
     }
+
+
+def _impronta(mondo):
+    """L'impronta dello stato della partita (Mondo.impronta_stato), o None."""
+    try:
+        return mondo.impronta_stato()
+    except Exception:  # pragma: no cover - l'impronta è un controllo in più
+        return None
 
 
 def rpc_session_load(params):
@@ -311,20 +331,34 @@ def rpc_session_load(params):
         raise ValueError("Salvataggio non valido: manca 'path'.")
     source = save.get("source")
     comandi = save.get("commands") or []
+    sorgenti = save.get("sources") if isinstance(save.get("sources"), dict) else None
 
-    res = rpc_session_start({"path": path, "source": source})
+    with sorgenti_vive(sorgenti):
+        res = rpc_session_start({"path": path, "source": source, "sources": sorgenti})
     if not res.get("ok"):
         return res  # compilazione fallita: ok=False + errors
 
     pezzi = [res["output"]]
+    eventi = list(res.get("events") or [])
     for cmd in comandi:
         continua, uscita = _esegui(_SESSIONE.mondo, cmd)
         _SESSIONE.running = bool(continua)
         _registra_turno(_SESSIONE, cmd)
         pezzi.append(f"\n> {cmd}\n{uscita.testo()}")
+        # [Studio 1.5] Il comando rigiocato ha il suo tipo: non si confonde con un testo
+        # dell'autore che comincia con «>».
+        eventi.append({"tipo": "comando", "testo": cmd, "stacco": True})
+        eventi.extend(uscita.come_dizionari())
 
-    return {"ok": True, "output": "".join(pezzi), "running": _SESSIONE.running,
-            "state": _stato_partita(_SESSIONE.mondo), "buttons": _pulsanti(_SESSIONE.mondo)}
+    # [Studio 1.5] Se il salvataggio porta l'impronta, la partita rigiocata deve
+    # arrivare allo stesso stato: altrimenti la storia è cambiata da allora (o il
+    # motore), e chi gioca lo deve sapere invece di trovarsi in un punto diverso.
+    attesa = save.get("fingerprint")
+    diversa = bool(attesa) and _impronta(_SESSIONE.mondo) != attesa
+    return {"ok": True, "output": "".join(pezzi), "events": eventi,
+            "running": _SESSIONE.running,
+            "state": _stato_partita(_SESSIONE.mondo), "buttons": _pulsanti(_SESSIONE.mondo),
+            "diverged": diversa}
 
 
 # ==============================================================================
@@ -437,9 +471,11 @@ def rpc_world_graph(params):
     un'anteprima della mappa senza dover giocare."""
     percorso = params.get("path")
     if percorso:
-        mondo = compila_mondo(percorso, params.get("source"))
+        # [Studio 1.5] La mappa si disegna dal Mondo del contesto in cache: non lo
+        # cambia, lo legge soltanto (vedi strumenti_ide.mondo_in_sola_lettura).
+        mondo = mondo_in_sola_lettura(percorso, params.get("source"))
         if mondo is None:
-            diag = analizza_file_strutturato(percorso, sorgente=params.get("source"))
+            diag = diagnostiche(percorso, params.get("source"))
             return {"ok": False, "rooms": [], "edges": [],
                     "errors": diag.get("errors", [])}
     elif _SESSIONE is not None:
@@ -568,6 +604,28 @@ def rpc_world_words(params):
     return analizza_parole(percorso, sorgente)
 
 
+def rpc_world_story(params):
+    """[Studio 1.5] Modello editabile della PRESENTAZIONE e delle impostazioni della
+    storia: titolo, autore, prologo, IFID, riga di stato, messaggi del motore
+    ridefiniti, testi con un nome, «le uscite nominano solo le stanze visitate» e «i
+    demoni guardano la fine del turno», ciascuno con lo span sorgente. Stessa
+    risoluzione di world.outline."""
+    percorso = params.get("path")
+    if not percorso and _SESSIONE is not None:
+        percorso = _SESSIONE.path
+        sorgente = _SESSIONE.source
+    else:
+        sorgente = params.get("source")
+    if not percorso:
+        return {"ok": False, "title": None, "author": None, "prologue": None, "ifid": None,
+                "statusLine": None, "messages": [], "messageKeys": [], "texts": [],
+                "anonymousExits": {"on": False, "span": None},
+                "demonsEndOfTurn": {"on": False, "span": None},
+                "errors": [{"message": "Nessun mondo: apri un .fav o avvia una "
+                                       "partita.", "severity": "error"}]}
+    return analizza_presentazione(percorso, sorgente)
+
+
 import re as _re
 
 def _ids_da_avvisi(avvisi, prefisso, validi):
@@ -677,7 +735,20 @@ def rpc_outline_serialize(params):
     """[Fase 6a] Genera la frase .fav canonica da una specifica strutturata
     (op + campi), per il round-trip in SCRITTURA degli editor visuali. L'IDE
     inserisce/sostituisce il testo restituito nel buffer usando gli span di
-    world.outline. Vedi serializza_frase per le op supportate."""
+    world.outline. Vedi serializza_frase per le op supportate.
+
+    [Studio 1.5] Con 'path' (+ 'source', e i buffer in 'sources') la frase si scrive
+    nello STILE della storia: stati e contatori col loro articolo («aumenta la sete»,
+    non «aumenta sete») e i luoghi con la preposizione che usa l'autore («il giocatore
+    è sulla plancia»). Lo stile viene dal contesto in cache, quindi non costa una
+    compilazione in più. Senza 'path' si scrive la forma neutra, valida lo stesso."""
+    percorso = params.get("path")
+    if percorso:
+        try:
+            nomi, luoghi = stile_di(percorso, params.get("source"))
+        except Exception:  # pragma: no cover - lo stile è un di più, mai un guasto
+            nomi, luoghi = {}, {}
+        return serializza_frase(params, nomi, luoghi)
     return serializza_frase(params)
 
 
@@ -707,6 +778,7 @@ _METODI = {
     "world.relations": rpc_world_relations,
     "world.dialogues": rpc_world_dialogues,
     "world.words": rpc_world_words,
+    "world.story": rpc_world_story,
     "world.winnability": rpc_world_winnability,
     "source.reorder": rpc_source_reorder,
     "story.reorder": rpc_story_reorder,
@@ -718,6 +790,27 @@ _METODI = {
     "session.save": rpc_session_save,
     "session.load": rpc_session_load,
 }
+
+
+
+def _testi_per_studio(valore):
+    """[Studio 1.5] Nei modelli dei pannelli le quadre letterali tornano come le scrive
+    l'autore («\\[5\\]»): il motore le tiene come due caratteri privati, che nei campi di
+    Studio comparivano come simboli strani."""
+    if isinstance(valore, str):
+        if QUADRA_APERTA in valore or QUADRA_CHIUSA in valore:
+            return valore.replace(QUADRA_APERTA, "\\[").replace(QUADRA_CHIUSA, "\\]")
+        return valore
+    if isinstance(valore, list):
+        return [_testi_per_studio(x) for x in valore]
+    if isinstance(valore, dict):
+        return {k: _testi_per_studio(x) for k, x in valore.items()}
+    return valore
+
+
+for _nome in ("world.outline", "world.rules", "world.variables", "world.relations",
+              "world.dialogues", "world.words", "world.story"):
+    _METODI[_nome] = (lambda f: lambda params: _testi_per_studio(f(params)))(_METODI[_nome])
 
 
 # ==============================================================================

@@ -79,7 +79,10 @@ export default function DebugPanel(): JSX.Element {
     <div className="debug">
       <div className="insp-top">
         <h2 className="pannello-titolo">
-          Passo passo <span className="elenco-conto">{history.length} turni</span>
+          Passo passo{' '}
+          <span className="elenco-conto">
+            {history.length <= 1 ? 'l’inizio' : history.length === 2 ? '1 turno' : `${history.length - 1} turni`}
+          </span>
         </h2>
         <button className="btn-icona" aria-label="Rileggi i turni" title="Rileggi" onClick={() => void reload()}>
           <IconaAggiorna />
@@ -90,7 +93,7 @@ export default function DebugPanel(): JSX.Element {
         {history.length === 0 ? (
           <div className="debug-empty">
             {loading
-              ? 'Carico la history…'
+              ? 'Carico i turni…'
               : 'Avvia una partita e gioca qualche turno: qui vedrai che cosa è cambiato a ogni passo.'}
           </div>
         ) : (

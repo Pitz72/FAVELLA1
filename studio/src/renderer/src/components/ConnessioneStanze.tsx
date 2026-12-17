@@ -109,7 +109,7 @@ export function SchedaStanzaMappa({ id, onChiudi }: { id: string; onChiudi: () =
         </button>
       </div>
       <div className="scheda-mappa-corpo">
-        <UsciteStanza stanzaId={stanza.id} />
+        <UsciteStanza key={stanza.id} stanzaId={stanza.id} />
         <button
           className="btn btn-quieto"
           onClick={() => {

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useStudio } from '../store'
 import type { OutlineRoom } from '../../../shared/protocol'
-import { nucleo } from '../utils/posizione'
+import { nucleo, accordaAggettivo } from '../utils/posizione'
 import { DirezioneSelect } from './UsciteStanza'
 import UsciteStanza from './UsciteStanza'
 import { EliminaElemento, RinominaElemento, idDiNome } from './ElementoAzioni'
 import Elenco, { NonPronto, Riquadro, Vuoto } from './Elenco'
-import { IconaMatita, IconaPartenza, IconaStanza } from './Icone'
+import { IconaPartenza, IconaStanza } from './Icone'
+import DescrizioneCampo from './DescrizioneCampo'
 
 // Editor delle STANZE: elenco + scheda. Qui si fa tutto quello che si fa su una stanza: la
 // si crea (anche già collegata a un'altra), la si rinomina, se ne cambia la descrizione, le
@@ -19,13 +20,12 @@ export default function RoomEditor(): JSX.Element {
   const applyStatement = useStudio((s) => s.applyStatement)
   const addRoom = useStudio((s) => s.mapAddRoom)
   const addConnection = useStudio((s) => s.mapAddConnection)
-  const requestReveal = useStudio((s) => s.requestReveal)
+  const deleteStatement = useStudio((s) => s.deleteStatement)
   const nomeOccupato = useStudio((s) => s.nomeOccupato)
   const selezione = useStudio((s) => s.selezione)
   const isFav = useStudio((s) => !!s.activePath?.toLowerCase().endsWith('.fav'))
 
   const [selId, setSelId] = useState<string | null>(null)
-  const [descBozza, setDescBozza] = useState('')
   // Creazione: il nome (con l'articolo) e, se si vuole, il collegamento a un'altra stanza.
   const [creando, setCreando] = useState(false)
   const [nuovoNome, setNuovoNome] = useState('')
@@ -35,14 +35,13 @@ export default function RoomEditor(): JSX.Element {
 
   const sel = outline?.rooms.find((r) => r.id === selId) ?? null
 
-  // Allinea la bozza di descrizione alla stanza selezionata.
-  useEffect(() => {
-    setDescBozza(sel?.description ?? '')
-  }, [selId, sel?.description])
-
   // Dalla Mappa («Apri la scheda della stanza»): si apre già sulla stanza giusta.
   useEffect(() => {
-    if (selezione?.tipo === 'stanza') setSelId(selezione.id)
+    if (selezione?.tipo === 'stanza') {
+      setSelId(selezione.id)
+      // Usata: tornando qui un'altra volta non si riseleziona da sola.
+      useStudio.setState({ selezione: null })
+    }
   }, [selezione])
 
   if (!isFav) return <NonPronto cosa="le stanze" stato="nessun-file" />
@@ -52,9 +51,14 @@ export default function RoomEditor(): JSX.Element {
   const rooms = outline.rooms
   const erroreNome = nuovoNome.trim() ? nomeOccupato(nuovoNome) : null
 
-  const salvaDescrizione = async (): Promise<void> => {
+  // [Studio 1.5] «La cantina è buia.»: la si aggiunge o la si toglie.
+  const cambiaBuio = async (buia: boolean): Promise<void> => {
     if (!sel) return
-    await applyStatement({ op: 'description', name: sel.name, text: descBozza }, sel.descSpan)
+    // «Il corridoio è buio», «La cantina è buia», «I sotterranei sono bui»: il motore le
+    // accetta tutte, e l'autore scrive così.
+    const agg = accordaAggettivo(sel.name, 'buio')
+    if (buia) await applyStatement({ op: 'property', name: sel.name, property: agg })
+    else if (sel.darkSpan) await deleteStatement(sel.darkSpan, `«${sel.name}»: non più ${agg}`)
   }
 
   // La partenza: «Il giocatore comincia in <nucleo>.» (sostituisce quella di prima).
@@ -193,46 +197,26 @@ export default function RoomEditor(): JSX.Element {
               </label>
             </Riquadro>
 
-            <Riquadro titolo="Descrizione" aiuto={sel.descConditional ? undefined : 'Quello che il giocatore legge quando entra.'}>
-              {sel.descConditional ? (
-                <div className="nota-riquadro">
-                  <p>Questa stanza ha una descrizione che cambia (con «se…»): si modifica nel testo.</p>
-                  {sel.descSpan && (
-                    <button className="btn btn-quieto btn-piccolo" onClick={() => requestReveal(sel.descSpan!.file, sel.descSpan!.line, 1)}>
-                      <IconaMatita />
-                      Vai al testo
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <label className="visivamente-nascosto" htmlFor="descrizione-stanza">
-                    Descrizione di {sel.name}
-                  </label>
-                  <textarea
-                    id="descrizione-stanza"
-                    className="campo-prosa"
-                    rows={5}
-                    placeholder="Cosa vede il giocatore entrando qui…"
-                    value={descBozza}
-                    onChange={(e) => setDescBozza(e.target.value)}
-                  />
-                  <div className="riga-azioni">
-                    {descBozza !== sel.description && (
-                      <button className="btn btn-quieto" onClick={() => setDescBozza(sel.description ?? '')}>
-                        Lascia com’era
-                      </button>
-                    )}
-                    <button className="btn btn-primario" disabled={descBozza === sel.description} onClick={() => void salvaDescrizione()}>
-                      Scrivi la descrizione
-                    </button>
-                  </div>
-                </>
-              )}
+            <Riquadro titolo="Al buio" aiuto="Una stanza buia non si vede finché il giocatore non ha con sé una luce accesa (una cosa che «illumina»). Le uscite si possono usare lo stesso.">
+              <label className="spunta">
+                <input type="checkbox" checked={!!sel.dark} onChange={(e) => void cambiaBuio(e.target.checked)} />
+                <span>La stanza è buia</span>
+              </label>
             </Riquadro>
 
+            <DescrizioneCampo
+              nome={sel.name}
+              testo={sel.description}
+              span={sel.descSpan}
+              varianti={sel.descVariants}
+              altre={sel.descExtra}
+              aiuto="Quello che il giocatore legge quando entra."
+              righe={5}
+              esempio="Cosa vede il giocatore entrando qui…"
+            />
+
             <Riquadro titolo="Uscite">
-              <UsciteStanza stanzaId={sel.id} />
+              <UsciteStanza key={sel.id} stanzaId={sel.id} />
             </Riquadro>
 
             <EliminaElemento nome={sel.name} tipo="stanza" onEliminato={() => setSelId(null)} />

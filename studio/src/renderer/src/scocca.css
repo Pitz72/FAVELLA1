@@ -173,7 +173,7 @@
   height: 8px;
   border-radius: 50%;
   background: currentColor;
-  animation: pulsa 2s ease-in-out infinite;
+  animation: pulsa 2s ease-in-out 4;
 }
 @keyframes pulsa {
   50% {
@@ -310,7 +310,7 @@
   top: -4px;
   right: -7px;
   background: var(--smeraldo);
-  animation: pulsa 2s ease-in-out infinite;
+  animation: pulsa 2s ease-in-out 4;
 }
 
 /* --- La Storia: file, schede, editor, problemi ------------------------------------ */
@@ -880,7 +880,7 @@
 .stato-starting .stato-punto,
 .stato-restarting .stato-punto {
   background: var(--avviso);
-  animation: pulsa 1.2s ease-in-out infinite;
+  animation: pulsa 1.2s ease-in-out 6;
 }
 .stato-crashed {
   color: var(--errore);
@@ -1031,4 +1031,27 @@
   flex: 1 1 auto;
   font-family: var(--font-codice);
   font-weight: 600;
+}
+
+/* [Studio 1.5] Testo accanto in una finestra stretta (o con l'interfaccia ingrandita): le
+   tre colonne (elenco, dettagli, testo) non ci stanno, e i dettagli si riducevano a una
+   striscia. Sotto una certa larghezza il testo va sotto il pannello, e l'elenco si stringe. */
+@media (max-width: 1100px) {
+  .lavoro-corpo.con-testo {
+    flex-direction: column;
+  }
+  .lavoro-corpo.con-testo .lavoro-pannello {
+    flex: 1 1 58%;
+  }
+  .lavoro-corpo.con-testo .lavoro-testo {
+    flex: 1 1 42%;
+    min-width: 0;
+    border-left: none;
+    border-top: var(--spessore) solid var(--linea);
+  }
+}
+@media (max-width: 900px) {
+  .colonna-elenco {
+    flex-basis: 220px;
+  }
 }

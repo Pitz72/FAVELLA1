@@ -309,16 +309,16 @@ export default function TopBar(): JSX.Element {
             <div className="menu-titolo">Leggibilità</div>
             <div className="menu-riga" role="group" aria-label="Grandezza dell’interfaccia">
               <span className="menu-riga-etichetta">Grandezza</span>
-              <button className="btn-passo" onClick={() => setZoom(zoom - 0.1)} aria-label="Più piccolo" title="Più piccolo (Ctrl+−)">
+              <button role="menuitem" tabIndex={-1} className="btn-passo" onClick={() => setZoom(zoom - 0.1)} aria-label="Interfaccia più piccola (Ctrl+meno)" title="Più piccolo (Ctrl+−)">
                 A−
               </button>
               <span className="menu-riga-valore" aria-live="polite">
                 {Math.round(zoom * 100)}%
               </span>
-              <button className="btn-passo" onClick={() => setZoom(zoom + 0.1)} aria-label="Più grande" title="Più grande (Ctrl++)">
+              <button role="menuitem" tabIndex={-1} className="btn-passo" onClick={() => setZoom(zoom + 0.1)} aria-label="Interfaccia più grande (Ctrl+più)" title="Più grande (Ctrl++)">
                 A+
               </button>
-              <button className="btn-passo" onClick={() => setZoom(1.1)} title="La grandezza consigliata (Ctrl+0)">
+              <button role="menuitem" tabIndex={-1} className="btn-passo" onClick={() => setZoom(1.1)} title="La grandezza consigliata (Ctrl+0)">
                 Consigliata
               </button>
             </div>

@@ -17,7 +17,9 @@ ma ognuna diventa una frase del testo, come questa.
 - Un *evento* scatta col tempo: al turno 10, oppure ogni 5 turni.
 - Un *demone* sorveglia il mondo: scatta nel momento in cui una condizione diventa vera
   (e di nuovo, se torna falsa e poi vera un'altra volta), oppure a ogni turno in cui è
-  vera.
+  vera, oppure un certo numero di turni dopo.
+- Un *arrivo* scatta quando il giocatore entra in una stanza: «Arrivando in cantina per
+  la prima volta…». Gli arrivi hanno la loro sezione, sotto i demoni.
 
 #schermata("regole.png",
   alt: "La linguetta Regole ed eventi: in alto Regole 30, Eventi 3, Demoni 3 e il pulsante Nuova regola; sotto, le schede delle regole, la prima «invece di apri Il cassettone».",
@@ -114,11 +116,17 @@ verbi in una regola sola («Invece di usa oppure accendi il faro»), «per la pr
 #ui[Storia] (il manuale spiega come funzionano); qui le leggi nelle schede: #ui[usa oppure
 accendi], #ui[per la prima volta], #ui[poi di' “…”], #ui[e basta].
 
-Se apri una di queste regole con #ui[Modifica], la finestra cambia quello che sa cambiare
-(il verbo principale, il bersaglio, la condizione, il testo, le conseguenze) e conserva il
-resto: in fondo elenca, sotto #ui[Restano come sono scritte nel testo], le parti che
-#ui[Scrivi la regola] riscriverà uguali. Una regola con «per la prima volta» può avere un
-#ui[Altrimenti] anche senza condizione: vale dalla seconda volta.
+Dalla versione 1.5 di Studio queste frasi si cambiano anche dalla finestra: i verbi in più
+(si aggiungono e si tolgono), #ui[per la prima volta], #ui[e poi dire], #ui[e basta], i
+bersagli per categoria («qualcosa di pesante») e il ramo #ui[Altrimenti], che una regola
+può avere anche senza condizione (con «per la prima volta» vale dalla seconda volta).
+Fra le conseguenze ci sono tutte quelle del linguaggio: moltiplicare, dividere o tenere
+un contatore fra due valori, collegare e scollegare stanze, dare una cosa a un
+personaggio, le relazioni, i segnali. Una condizione si può negare tutta insieme:
+#ui[non (…)].
+
+#ui[Scrivi la regola] riscrive la frase come l'avevi scritta tu, parola per parola
+(«la sete», «sulla plancia», «adesso»): se non cambi niente, il testo resta identico.
 
 == Le procedure (1.6)
 
@@ -131,6 +139,16 @@ testo. Ogni procedura è una scheda con #ui[Modifica] e la #ui[×] per eliminarl
 Da lì in poi, nel costruttore di una regola, di un evento o di un demone, fra le
 conseguenze compare #ui[esegui una procedura]: scegli quale, e la regola la richiama.
 La voce appare solo quando la storia dichiara almeno una procedura.
+
+== La presentazione
+
+La linguetta #ui[Presentazione] raccoglie le frasi che non riguardano una stanza o una
+regola, ma la storia intera: il titolo, l'autore, il prologo, l'IFID (il codice che
+identifica la storia nei cataloghi), la riga di stato in cima allo schermo, i messaggi
+del motore che vuoi dire a modo tuo («Il messaggio "non capisco" è "Come?"»), i testi
+con un nome da richiamare, se le uscite nominano solo le stanze già visitate e se i
+demoni guardano la fine del turno. Ogni campo scrive la sua frase quando lo lasci;
+svuotarlo la toglie.
 
 == Eventi e demoni
 

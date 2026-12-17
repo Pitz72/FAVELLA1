@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import ReactFlow, {
   Background,
   Controls,
+  ControlButton,
   MiniMap,
+  useReactFlow,
   BaseEdge,
   EdgeLabelRenderer,
   useNodesState,
@@ -229,29 +231,49 @@ const TIPI_ARCO = { uscita: ArcoUscita }
 
 /** Unisce andata e ritorno fra due stanze in un solo arco con due etichette. */
 function costruisciArchi(graph: WorldGraph): Edge<DatiUscita>[] {
-  const aggregati = new Map<string, { a: string; b: string; daA?: string; daB?: string; se?: boolean }>()
+  // [Studio 1.5] Due stanze collegate più volte (nord ED est) mostrano tutte le direzioni:
+  // prima ne restava una sola. Un'uscita che torna nella stessa stanza non è un arco
+  // (sarebbe lungo zero): la dice la stanza stessa (vedi cappiDi).
+  const aggregati = new Map<string, { a: string; b: string; daA: string[]; daB: string[]; se?: boolean }>()
   for (const e of graph.edges) {
+    if (e.from === e.to) continue
     const [a, b] = [e.from, e.to].sort()
     const k = `${a}|${b}`
-    const agg = aggregati.get(k) ?? { a, b }
-    if (e.from === a) agg.daA = e.direction
-    else agg.daB = e.direction
+    const agg = aggregati.get(k) ?? { a, b, daA: [], daB: [] }
+    if (e.from === a) agg.daA.push(e.direction)
+    else agg.daB.push(e.direction)
     if (e.conditional) agg.se = true
     aggregati.set(k, agg)
   }
+  const nome = (id: string): string => graph.rooms.find((r) => r.id === id)?.name ?? id
   const archi: Edge<DatiUscita>[] = []
   for (const [k, agg] of aggregati) {
     // L'origine dell'arco è la stanza da cui c'è l'andata; il ritorno, se c'è, sta dall'altra parte.
-    const daA = agg.daA !== undefined
+    const daA = agg.daA.length > 0
+    const da = daA ? agg.a : agg.b
+    const a = daA ? agg.b : agg.a
+    const andata = (daA ? agg.daA : agg.daB).join(', ')
+    const ritorno = daA && agg.daB.length > 0 ? agg.daB.join(', ') : undefined
     archi.push({
       id: k,
       type: 'uscita',
-      source: daA ? agg.a : agg.b,
-      target: daA ? agg.b : agg.a,
-      data: { andata: daA ? agg.daA : agg.daB, ritorno: daA ? agg.daB : undefined, condizionata: agg.se }
+      source: da,
+      target: a,
+      data: { andata, ritorno, condizionata: agg.se },
+      // [Studio 1.5] Un nome che si legge: «Collegamento: la cucina, nord → la plancia;
+      // ritorno sud» (prima un lettore di schermo diceva «Edge from cucina to plancia»).
+      ariaLabel:
+        `Collegamento: ${nome(da)}, ${andata ?? '?'} → ${nome(a)}` +
+        (ritorno ? `; ritorno ${ritorno}` : '; senza ritorno') +
+        (agg.se ? '; con una condizione' : '')
     })
   }
   return archi
+}
+
+/** Le uscite di una stanza che riportano lì («Il labirinto collega nord a il labirinto.»). */
+function cappiDi(graph: WorldGraph, id: string): string[] {
+  return graph.edges.filter((e) => e.from === id && e.to === id).map((e) => e.direction)
 }
 
 /** I colori della mappa vengono dai token CSS del tema (letti quando l'aspetto cambia). */
@@ -279,10 +301,12 @@ interface MapViewProps {
 }
 
 export default function MapView({ compact = false, editable = false }: MapViewProps): JSX.Element {
-  const graph = useStudio((s) => s.worldGraph)
+  // La mappa piccola (la Prova, la finestra di gioco) mostra il mondo giocato, se c'è una
+  // partita; quella da modificare mostra sempre il testo.
+  const graph = useStudio((s) => (compact ? (s.sessionGraph ?? s.worldGraph) : s.worldGraph))
   const snapshot = useStudio((s) => s.worldSnapshot)
   const loading = useStudio((s) => s.worldLoading)
-  const loadGraph = useStudio((s) => s.loadWorldGraph)
+  const loadGraph = useStudio((s) => (compact && s.sessionGraph ? s.loadSessionGraph : s.loadWorldGraph))
   const loadOutline = useStudio((s) => s.loadOutline)
   const outline = useStudio((s) => s.outline)
   const addConnection = useStudio((s) => s.mapAddConnection)
@@ -340,12 +364,15 @@ export default function MapView({ compact = false, editable = false }: MapViewPr
       const ap = auto.get(r.id) ?? { x: 0, y: 0 }
       const irr = !!irraggiungibili?.has(r.id)
       const flags = [r.isStart ? 'partenza' : '', r.id === current ? 'attuale' : '', irr ? 'irraggiungibile' : ''].filter(Boolean)
+      const cappi = cappiDi(graph, r.id)
       return {
         id: r.id,
         position: sp ?? { x: ap.x * GAP_X, y: ap.y * GAP_Y },
-        data: { label: r.name },
+        data: { label: cappi.length ? `${r.name} ↻ ${cappi.join(', ')}` : r.name },
         className: ['stanza-mappa', ...flags].join(' '),
-        ariaLabel: `${r.name}${r.isStart ? ', partenza' : ''}${r.id === current ? ', sei qui' : ''}${irr ? ', irraggiungibile' : ''}`
+        ariaLabel:
+          `${r.name}${r.isStart ? ', partenza' : ''}${r.id === current ? ', sei qui' : ''}${irr ? ', irraggiungibile' : ''}` +
+          (cappi.length ? `; ${cappi.join(', ')} riporta qui` : '')
       }
     })
     setNodes(next)
@@ -450,7 +477,8 @@ export default function MapView({ compact = false, editable = false }: MapViewPr
           </button>
           <p className="mappa-aiuto">
             Trascina da un pallino a un’altra stanza per collegarle · clicca un collegamento per cambiarlo · clicca una
-            stanza per le sue uscite
+            stanza per le sue uscite. Da tastiera: Tab fino a una stanza o a un collegamento, poi Invio (le uscite si
+            creano anche dal pannello Stanze).
           </p>
         </div>
       )}
@@ -459,7 +487,42 @@ export default function MapView({ compact = false, editable = false }: MapViewPr
           nodes={nodes}
           edges={edges}
           edgeTypes={TIPI_ARCO}
-          onNodesChange={onNodesChange}
+          // [Studio 1.5] La libreria ascolta questi tasti su TUTTA la pagina: la barra
+          // spaziatrice smetteva di premere i pulsanti finché la mappa era aperta, e
+          // Backspace toglieva dal disegno la stanza scelta. Qui non servono.
+          panActivationKeyCode={null}
+          deleteKeyCode={null}
+          selectionKeyCode={null}
+          multiSelectionKeyCode={null}
+          zoomActivationKeyCode={null}
+          // Le stanze e i collegamenti si raggiungono col Tab solo dove si possono aprire.
+          nodesFocusable={attivo}
+          edgesFocusable={attivo}
+          aria-label={attivo ? 'Mappa delle stanze: Tab per scegliere una stanza o un collegamento, Invio per aprirli' : 'Mappa delle stanze'}
+          onKeyDown={(e) => {
+            if (!attivo || (e.key !== 'Enter' && e.key !== ' ')) return
+            const t = e.target as HTMLElement
+            const nodo = t.closest<HTMLElement>('.react-flow__node')
+            const arco = t.closest<HTMLElement>('.react-flow__edge')
+            if (nodo?.dataset.id) {
+              e.preventDefault()
+              setNodoSel(nodo.dataset.id)
+            } else if (arco) {
+              const ed = edges.find((x) => 'rf__edge-' + x.id === arco.getAttribute('data-testid'))
+              if (ed) {
+                e.preventDefault()
+                setNodoSel(null)
+                setArcoSel({ a: ed.source, b: ed.target })
+              }
+            }
+          }}
+          onNodesChange={(cambi) => {
+            onNodesChange(cambi)
+            // Una stanza spostata con le frecce (non trascinata) si ricorda anche lei.
+            for (const c of cambi) {
+              if (c.type === 'position' && c.position && !c.dragging) savePosition(radice, c.id, c.position)
+            }
+          }}
           onNodeDragStop={(_e, node) => savePosition(radice, node.id, node.position)}
           fitView
           fitViewOptions={{ padding: 0.2 }}
@@ -479,7 +542,7 @@ export default function MapView({ compact = false, editable = false }: MapViewPr
           maxZoom={2.5}
         >
           <Background color={colori.punti} gap={22} size={1.4} />
-          <Controls showInteractive={false} />
+          <ControlliMappa />
           {!compact && (
             <MiniMap
               pannable
@@ -505,7 +568,7 @@ export default function MapView({ compact = false, editable = false }: MapViewPr
       {picker && (
         <Finestra
           titolo="Un collegamento nuovo"
-          sottotitolo={`${nomeStanza(picker.from)} → ${nomeStanza(picker.to)}. Il ritorno si scrive da solo.`}
+          sottotitolo={`${nomeStanza(picker.from)} → ${nomeStanza(picker.to)}. ${senzaRitorno ? 'A senso unico: nessun ritorno.' : 'Il ritorno si scrive da solo.'}`}
           onChiudi={chiudiPicker}
           azioni={
             nuovaDir ? (
@@ -605,5 +668,23 @@ export default function MapView({ compact = false, editable = false }: MapViewPr
         </Finestra>
       )}
     </div>
+  )
+}
+
+/** [Studio 1.5] I comandi di ingrandimento, con i nomi in italiano. */
+function ControlliMappa(): JSX.Element {
+  const rf = useReactFlow()
+  return (
+    <Controls showInteractive={false} showZoom={false} showFitView={false} aria-label="Ingrandimento della mappa">
+      <ControlButton onClick={() => rf.zoomIn()} aria-label="Ingrandisci la mappa" title="Ingrandisci">
+        <span aria-hidden="true">+</span>
+      </ControlButton>
+      <ControlButton onClick={() => rf.zoomOut()} aria-label="Rimpicciolisci la mappa" title="Rimpicciolisci">
+        <span aria-hidden="true">−</span>
+      </ControlButton>
+      <ControlButton onClick={() => rf.fitView({ padding: 0.2 })} aria-label="Mostra tutta la mappa" title="Mostra tutta la mappa">
+        <span aria-hidden="true">⤢</span>
+      </ControlButton>
+    </Controls>
   )
 }

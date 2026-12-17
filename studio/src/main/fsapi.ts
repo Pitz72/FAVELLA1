@@ -1,25 +1,19 @@
 import { app, dialog, ipcMain, shell, BrowserWindow } from 'electron'
-import { readdir, readFile, writeFile, rename, stat, mkdir, copyFile } from 'fs/promises'
-import { join, basename, dirname, resolve, sep } from 'path'
+import { readdir, readFile, stat, mkdir, copyFile, constants } from 'fs/promises'
+import { homedir } from 'os'
+import { join, basename, dirname, resolve, parse } from 'path'
 import type { FileNode, OpenedProject } from '../shared/protocol'
-import { copiaProgetto, cartellaVuota, staDentro } from './copia'
+import { copiaProgetto, cartellaVuota, staDentro, scriviFileAtomico, IGNORATE } from './copia'
 
-// Cartelle da non mostrare mai nell'albero del progetto.
-const IGNORATE = new Set([
-  'node_modules', '.git', '.venv', 'venv', '__pycache__',
-  'out', 'release', 'dist', 'dist-engine', '.idea', '.vscode'
-])
+export { scriviFileAtomico }
 
 // Radice del progetto aperto: gli handler fs:read/fs:write accettano SOLO path
 // al suo interno (difesa in profondità: il renderer è sandboxed, ma il main non
 // deve comunque fare da proxy verso il filesystem globale).
 let projectRoot: string | null = null
 
-function dentroIlProgetto(percorso: string): boolean {
-  if (!projectRoot) return false
-  const risolto = resolve(percorso)
-  const root = resolve(projectRoot)
-  return risolto === root || risolto.startsWith(root + sep)
+export function dentroIlProgetto(percorso: string): boolean {
+  return !!projectRoot && staDentro(projectRoot, percorso)
 }
 
 function verificaPercorso(percorso: string): void {
@@ -28,18 +22,18 @@ function verificaPercorso(percorso: string): void {
   }
 }
 
-/**
- * Scrittura ATOMICA: scrive su un file temporaneo accanto alla destinazione e
- * poi lo rinomina (rename è atomico sullo stesso volume). Un crash a metà
- * scrittura non può troncare il file di destinazione.
- */
-export async function scriviFileAtomico(percorso: string, contenuto: string): Promise<void> {
-  const tmp = percorso + '.tmp-favella'
-  await writeFile(tmp, contenuto, 'utf-8')
-  await rename(tmp, percorso)
-}
+// [Studio 1.5] L'albero dei file ha un limite: aprire una storia che sta direttamente
+// nei Documenti (o sul Desktop, o nella radice di un disco) leggeva TUTTO il contenuto,
+// decine di migliaia di file, a ogni apertura e a ogni aggiornamento.
+const PROFONDITA_MAX = 8
+const NODI_MAX = 4000
 
 async function costruisciAlbero(dir: string): Promise<FileNode[]> {
+  const conto = { n: 0 }
+  return albero(dir, 0, conto)
+}
+
+async function albero(dir: string, profondita: number, conto: { n: number }): Promise<FileNode[]> {
   let voci
   try {
     voci = await readdir(dir, { withFileTypes: true })
@@ -48,16 +42,19 @@ async function costruisciAlbero(dir: string): Promise<FileNode[]> {
   }
   const nodi: FileNode[] = []
   for (const v of voci) {
+    if (conto.n >= NODI_MAX) break
     if (v.name.startsWith('.') || IGNORATE.has(v.name)) continue
     const percorso = join(dir, v.name)
     if (v.isDirectory()) {
+      conto.n++
       nodi.push({
         name: v.name,
         path: percorso,
         type: 'dir',
-        children: await costruisciAlbero(percorso)
+        children: profondita + 1 < PROFONDITA_MAX ? await albero(percorso, profondita + 1, conto) : []
       })
     } else if (v.isFile()) {
+      conto.n++
       nodi.push({ name: v.name, path: percorso, type: 'file' })
     }
   }
@@ -67,6 +64,57 @@ async function costruisciAlbero(dir: string): Promise<FileNode[]> {
     return a.name.localeCompare(b.name, 'it')
   })
   return nodi
+}
+
+/** Una cartella «di tutto»: la casa, il Desktop, i Documenti, gli Scaricati, la radice di un disco. */
+function cartellaTroppoGrande(cartella: string): boolean {
+  const r = resolve(cartella)
+  if (parse(r).root === r) return true
+  const grandi = [homedir()]
+  for (const nome of ['desktop', 'documents', 'downloads'] as const) {
+    try {
+      grandi.push(app.getPath(nome))
+    } catch {
+      /* non disponibile su questo sistema */
+    }
+  }
+  return grandi.some((g) => staDentro(g, r) && staDentro(r, g))
+}
+
+/** Solo le storie (.fav) di una cartella, senza scendere nelle sottocartelle. */
+async function soloStorie(dir: string): Promise<FileNode[]> {
+  try {
+    const voci = await readdir(dir, { withFileTypes: true })
+    return voci
+      .filter((v) => v.isFile() && v.name.toLowerCase().endsWith('.fav') && !v.name.startsWith('.'))
+      .map((v) => ({ name: v.name, path: join(dir, v.name), type: 'file' as const }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'it'))
+  } catch {
+    return []
+  }
+}
+
+/** L'albero di un progetto: completo, oppure solo le storie se la cartella è «di tutto». */
+async function alberoDelProgetto(root: string): Promise<FileNode[]> {
+  return cartellaTroppoGrande(root) ? soloStorie(root) : costruisciAlbero(root)
+}
+
+/**
+ * [Studio 1.5] Il testo di un file, letto bene: UTF-8 (anche col BOM, che si toglie) e i
+ * vecchi file «ANSI» di Windows (Windows-1252), che prima mostravano ogni «è» come «�» e
+ * al primo salvataggio la perdevano per sempre. Un file troppo grande o binario
+ * (un'immagine, un PDF) non si apre: si dice perché, invece di rovinarlo.
+ */
+export async function leggiTesto(percorso: string): Promise<string> {
+  const info = await stat(percorso)
+  if (info.size > 8 * 1024 * 1024) throw new Error('Il file è troppo grande per essere una storia.')
+  const dati = await readFile(percorso)
+  if (dati.subarray(0, 8192).includes(0)) throw new Error('Non è un file di testo: Studio apre le storie (.fav) e i testi.')
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(dati)
+  } catch {
+    return new TextDecoder('windows-1252').decode(dati)
+  }
 }
 
 /**
@@ -126,7 +174,10 @@ export function registraFileSystemIPC(): void {
       const sorgente = ESEMPIO()
       await mkdir(dest, { recursive: true })
       for (const nome of await readdir(sorgente)) {
-        if (nome.toLowerCase().endsWith('.fav')) await copyFile(join(sorgente, nome), join(dest, nome))
+        // Solo i file che mancano: quelli già lì (magari cambiati da chi li usa) restano.
+        if (nome.toLowerCase().endsWith('.fav')) {
+          await copyFile(join(sorgente, nome), join(dest, nome), constants.COPYFILE_EXCL).catch(() => undefined)
+        }
       }
     }
     projectRoot = dest
@@ -142,7 +193,7 @@ export function registraFileSystemIPC(): void {
     if (res.canceled || res.filePaths.length === 0) return null
     const root = res.filePaths[0]
     projectRoot = root
-    return { root, tree: await costruisciAlbero(root) }
+    return { root, tree: await alberoDelProgetto(root) }
   })
 
 
@@ -162,12 +213,24 @@ export function registraFileSystemIPC(): void {
         ]
       })
       if (res.canceled || res.filePaths.length === 0) return null
-      const file = res.filePaths[0]
-      const root = dirname(file)
-      projectRoot = root
-      return { root, tree: await costruisciAlbero(root), openPath: file }
+      return apriStoria(res.filePaths[0])
     }
   )
+
+  // [Studio 1.5] Una storia da aprire che non viene da un dialogo: un .fav aperto con
+  // doppio clic, o passato a una seconda finestra di Studio. Il percorso lo conosce solo
+  // il processo principale (il renderer chiede «quella in attesa», non uno qualunque).
+  ipcMain.handle('project:openRequested', async (): Promise<(OpenedProject & { openPath: string }) | null> => {
+    const file = daAprire
+    daAprire = null
+    if (!file) return null
+    try {
+      await stat(file)
+    } catch {
+      return null
+    }
+    return apriStoria(file)
+  })
 
   // Nuovo progetto: l'utente sceglie cartella e nome (dialogo «Salva con nome»,
   // che permette anche di creare una cartella nuova), si crea un .fav col modello
@@ -184,15 +247,27 @@ export function registraFileSystemIPC(): void {
       if (res.canceled || !res.filePath) return null
       let file = res.filePath
       if (!file.toLowerCase().endsWith('.fav')) file += '.fav'
-      // Crea il file col modello iniziale solo se non esiste già (non sovrascrivere nulla).
+      // [Studio 1.5] Una storia nuova ha la sua cartella: se quella scelta contiene già
+      // altro (i Documenti, il Desktop…), se ne crea una col nome della storia. Prima il
+      // progetto diventava la cartella intera, con tutto quel che c'era dentro.
+      let esiste = true
       try {
         await stat(file)
       } catch {
-        await scriviFileAtomico(file, modelloStoria(file))
+        esiste = false
       }
+      if (!esiste && !(await cartellaVuota(dirname(file)))) {
+        const nome = basename(file).replace(/\.fav$/i, '')
+        let cartella = join(dirname(file), nome)
+        for (let n = 2; !(await cartellaVuota(cartella)); n++) cartella = join(dirname(file), `${nome} ${n}`)
+        await mkdir(cartella, { recursive: true })
+        file = join(cartella, basename(file))
+      }
+      // Crea il file col modello iniziale solo se non esiste già (non sovrascrivere nulla).
+      if (!esiste) await scriviFileAtomico(file, modelloStoria(file))
       const root = dirname(file)
       projectRoot = root
-      return { root, tree: await costruisciAlbero(root), openPath: file }
+      return { root, tree: await alberoDelProgetto(root), openPath: file }
     }
   )
 
@@ -283,12 +358,12 @@ export function registraFileSystemIPC(): void {
 
   ipcMain.handle('project:tree', async (_e, root: string): Promise<FileNode[]> => {
     if (!dentroIlProgetto(root)) return []
-    return costruisciAlbero(root)
+    return alberoDelProgetto(root)
   })
 
   ipcMain.handle('fs:read', async (_e, percorso: string): Promise<string> => {
     verificaPercorso(percorso)
-    return readFile(percorso, 'utf-8')
+    return leggiTesto(percorso)
   })
 
   ipcMain.handle('fs:write', async (_e, percorso: string, contenuto: string): Promise<void> => {
@@ -306,6 +381,18 @@ export function registraFileSystemIPC(): void {
     }
   })
 
-  // Util di comodo per il renderer.
-  ipcMain.handle('path:basename', (_e, percorso: string): string => basename(percorso))
+}
+
+// [Studio 1.5] Il .fav da aprire che arriva da fuori (doppio clic, seconda istanza).
+let daAprire: string | null = null
+
+export function impostaDaAprire(file: string | null): void {
+  daAprire = file
+}
+
+/** La cartella del file diventa il progetto e il file si apre. */
+async function apriStoria(file: string): Promise<OpenedProject & { openPath: string }> {
+  const root = dirname(file)
+  projectRoot = root
+  return { root, tree: await alberoDelProgetto(root), openPath: file }
 }

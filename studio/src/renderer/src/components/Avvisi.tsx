@@ -7,11 +7,28 @@ export default function Avvisi(): JSX.Element {
   const avvisi = useStudio((s) => s.avvisi)
   const togli = useStudio((s) => s.togliAvviso)
   return (
-    <div className="avvisi" aria-live="polite" aria-relevant="additions">
+    <div className="avvisi" role="region" aria-label="Avvisi">
+      {/* Una regione per gli errori (subito) e una per il resto (appena può): una sola
+          voce per ogni avviso, senza ruoli annidati che lo farebbero leggere due volte. */}
+      <div className="visivamente-nascosto" aria-live="assertive">
+        {avvisi.filter((a) => a.tipo === 'errore').map((a) => (
+          <p key={a.id}>{a.testo}</p>
+        ))}
+      </div>
+      <div className="visivamente-nascosto" aria-live="polite">
+        {avvisi.filter((a) => a.tipo !== 'errore').map((a) => (
+          <p key={a.id}>{a.testo}</p>
+        ))}
+      </div>
       {avvisi.map((a) => (
-        <div key={a.id} className={'avviso avviso-' + a.tipo} role={a.tipo === 'errore' ? 'alert' : 'status'}>
-          <span className="avviso-segno" aria-hidden="true" />
-          <span className="avviso-testo">{a.testo}</span>
+        <div key={a.id} className={'avviso avviso-' + a.tipo}>
+          <span className="avviso-segno" aria-hidden="true">
+            {a.tipo === 'errore' ? '!' : a.tipo === 'ok' ? '✓' : 'i'}
+          </span>
+          <span className="avviso-testo">
+            {a.tipo === 'errore' && <span className="visivamente-nascosto">Errore: </span>}
+            {a.testo}
+          </span>
           {a.azione && (
             <button
               className="avviso-azione"

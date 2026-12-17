@@ -70,7 +70,7 @@ jobs:
       # --- L'installer Electron -------------------------------------------
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Installa le dipendenze dell'IDE
         working-directory: studio

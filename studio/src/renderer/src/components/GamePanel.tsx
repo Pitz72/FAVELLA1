@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { useStudio } from '../store'
+import { rimettiIlFuoco, scorriAlTurno, scorriConITasti } from '../utils/gioco'
+import { useStudio, type RigaRacconto } from '../store'
 import type { Outcome } from '../../../shared/protocol'
 import PulsantiGioco from './PulsantiGioco'
 import { IconaAggiorna, IconaFinestra, IconaPlay } from './Icone'
@@ -10,30 +11,36 @@ const ESITO: Record<Outcome, { titolo: string; classe: string }> = {
   terminata: { titolo: 'La partita è finita', classe: 'finita' }
 }
 
-/** Le righe del motore come pagina di libro: «--- Stanza ---» diventa un titolo. */
-export function RigheRacconto({ righe }: { righe: string[] }): JSX.Element {
+/** Le righe del motore come pagina di libro, ognuna secondo il suo tipo. */
+export function RigheRacconto({ righe }: { righe: RigaRacconto[] }): JSX.Element {
   return (
     <>
-      {righe.map((l, i) => {
-        const titolo = /^---\s*(.+?)\s*---$/.exec(l)
-        if (titolo) {
+      {righe.map((r, i) => {
+        if (r.tipo === 'stanza') {
           return (
             <h3 key={i} className="racconto-stanza">
-              {titolo[1]}
+              {r.testo}
             </h3>
           )
         }
-        if (l.startsWith('>')) {
+        if (r.tipo === 'comando') {
           return (
             <p key={i} className="racconto-comando">
               <span className="visivamente-nascosto">Hai scritto: </span>
-              {l.replace(/^>\s?/, '')}
+              {r.testo}
+            </p>
+          )
+        }
+        if (r.tipo === 'errore') {
+          return (
+            <p key={i} className="racconto-errore">
+              {r.testo}
             </p>
           )
         }
         return (
-          <p key={i} className={'racconto-riga' + (l === '' ? ' vuota' : '')}>
-            {l === '' ? ' ' : l}
+          <p key={i} className={'racconto-riga' + (r.tipo === 'vuota' ? ' vuota' : r.tipo === 'fine' ? ' racconto-fine' : '')}>
+            {r.tipo === 'vuota' ? '\u00a0' : r.testo}
           </p>
         )
       })}
@@ -85,17 +92,19 @@ export default function GamePanel(): JSX.Element {
   }
   const consoleRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const giocoRef = useRef<HTMLDivElement | null>(null)
 
-  // Il racconto scorre all'ultima riga a ogni aggiornamento.
+  // Il racconto scorre all'inizio del turno nuovo (vedi scorriAlTurno).
   useEffect(() => {
-    const el = consoleRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (!busy) scorriAlTurno(consoleRef.current)
   }, [lines, busy])
 
-  // Il fuoco torna al campo quando il motore ha risposto (fuori dialogo).
+  // [Studio 1.5] Il fuoco non si perde: dopo ogni risposta, se il controllo usato non c'è
+  // più, va alla prima risposta del dialogo, al pulsante per rigiocare, o al campo.
   useEffect(() => {
-    if (running && !busy && !state?.inDialogue && !altrove) inputRef.current?.focus()
-  }, [running, busy, state?.inDialogue, altrove])
+    if (busy || altrove) return
+    rimettiIlFuoco(giocoRef.current, ['.risposta', '.btn-prova', '#comando-prova'])
+  }, [busy, altrove, state?.turn, state?.inDialogue, state?.gameOver])
 
   const invia = (): void => {
     const testo = input.trim()
@@ -107,10 +116,11 @@ export default function GamePanel(): JSX.Element {
   const gameOver = state?.gameOver
   const esito = gameOver && state?.outcome ? ESITO[state.outcome] : null
   const inDialogue = state?.inDialogue && !gameOver
-  const attiva = running && !gameOver && !altrove
+  // A partita finita si può ancora scrivere: il motore offre ANNULLA, RICOMINCIA e CARICA.
+  const attiva = (running || !!gameOver) && !altrove
 
   return (
-    <div className="gioco">
+    <div className="gioco" ref={giocoRef}>
       <div className="gioco-testa">
         <div className="gioco-dove">
           <span className="gioco-stanza">{state?.room ?? 'La prova'}</span>
@@ -137,14 +147,14 @@ export default function GamePanel(): JSX.Element {
 
       {altrove && (
         <div className="striscia striscia-info" role="status">
-          <span>La partita adesso è nella finestra a parte. Qui la vedi com’era.</span>
+          <span>La partita è passata alla finestra a parte: qui la vedi com’era quando l’hai lasciata.</span>
           <button className="btn btn-piccolo" onClick={() => void startGame()} disabled={busy}>
             Riprendi qui
           </button>
         </div>
       )}
 
-      <div className="racconto" ref={consoleRef} role="log" aria-live="polite" aria-label="Il racconto della partita">
+      <div className="racconto" ref={consoleRef} role="log" aria-live="polite" aria-label="Il racconto della partita" tabIndex={0}>
         {error && (
           <p className="racconto-errore" role="alert">
             {error}
@@ -176,7 +186,7 @@ export default function GamePanel(): JSX.Element {
       {attiva && inDialogue && (
         <div className="gioco-risposte" role="group" aria-label="Le tue risposte">
           {state!.dialogueOptions.map((opt) => (
-            <button key={opt.index} className="risposta" disabled={busy} onClick={() => void sendCommand(String(opt.index))}>
+            <button key={opt.index} className="risposta" aria-disabled={busy} onClick={() => !busy && void sendCommand(String(opt.index))}>
               <span className="risposta-numero">{opt.index}</span>
               {opt.text}
             </button>
@@ -185,7 +195,7 @@ export default function GamePanel(): JSX.Element {
       )}
 
       <div className="gioco-comando">
-        {attiva ? (
+        {attiva && (
           <>
             <label className="visivamente-nascosto" htmlFor="comando-prova">
               Il tuo comando
@@ -196,20 +206,24 @@ export default function GamePanel(): JSX.Element {
               className="campo-comando"
               value={input}
               placeholder={inDialogue ? 'Scegli una risposta, o scrivi…' : 'Che cosa fai?'}
-              disabled={busy}
+              // Mai «disabled» mentre il motore risponde: un campo disabilitato perde il fuoco.
+              readOnly={busy}
+              aria-busy={busy}
               autoComplete="off"
               spellCheck={false}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') invia()
+                if (e.key === 'Enter' && !busy) invia()
+                scorriConITasti(e, consoleRef.current)
               }}
             />
             <button className="btn btn-primario" onClick={invia} disabled={busy || !input.trim()}>
               Invia
             </button>
           </>
-        ) : (
-          <button className="btn btn-prova btn-largo" onClick={() => void startGame()} disabled={busy}>
+        )}
+        {(!attiva || gameOver) && (
+          <button className={'btn btn-prova' + (attiva ? '' : ' btn-largo')} onClick={() => void startGame()} disabled={busy}>
             <IconaPlay />
             {gameOver ? 'Gioca di nuovo' : 'Avvia la prova'}
           </button>

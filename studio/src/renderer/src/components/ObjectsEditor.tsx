@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react'
+import { parolaSola } from './logicBuilder'
+import { stessaFrase } from '../utils/modifiche'
+import { useInvioUnico } from '../utils/invio'
 import { useStudio } from '../store'
 import type { ObjectKind, OutlineObject, OutlineLocation, OutlineSpan, SerializeSpec } from '../../../shared/protocol'
-import { specPosizione } from '../utils/posizione'
+import { specPosizione, nucleo, luogoDetto } from '../utils/posizione'
 import { EliminaElemento, RinominaElemento, idDiNome } from './ElementoAzioni'
 import Elenco, { NonPronto, Riquadro, Vuoto } from './Elenco'
 import { IconaChiudi, IconaContenitore, IconaOggetto, IconaSupporto } from './Icone'
+import DescrizioneCampo from './DescrizioneCampo'
 
 const KIND_LABEL: Record<ObjectKind, string> = {
   oggetto: 'Oggetto',
@@ -31,6 +35,7 @@ export default function ObjectsEditor(): JSX.Element {
   const loading = useStudio((s) => s.outlineLoading)
   const loadOutline = useStudio((s) => s.loadOutline)
   const applyStatement = useStudio((s) => s.applyStatement)
+  const scriviFrasi = useStudio((s) => s.scriviFrasi)
   const appendStatements = useStudio((s) => s.appendStatements)
   const deleteStatement = useStudio((s) => s.deleteStatement)
   const togliNome = useStudio((s) => s.togliNome)
@@ -44,7 +49,6 @@ export default function ObjectsEditor(): JSX.Element {
   const [nuovoNome, setNuovoNome] = useState('')
   const [nuovoKind, setNuovoKind] = useState<ObjectKind>('oggetto')
   const [nuovaStanza, setNuovaStanza] = useState('')
-  const [descBozza, setDescBozza] = useState('')
   const [propNew, setPropNew] = useState('')
   const [aliasNew, setAliasNew] = useState('')
   const [oppA, setOppA] = useState('')
@@ -53,12 +57,11 @@ export default function ObjectsEditor(): JSX.Element {
 
   const sel = outline?.objects.find((o) => o.id === selId) ?? null
 
-  // Allinea la bozza di descrizione all'oggetto selezionato.
+  // Cambiando oggetto, i campi «da aggiungere» ripartono vuoti.
   useEffect(() => {
-    setDescBozza(sel?.description ?? '')
     setPropNew('')
     setAliasNew('')
-  }, [selId, sel?.description])
+  }, [selId])
 
   useEffect(() => {
     if (selezione?.tipo === 'oggetto') setSelId(selezione.id)
@@ -106,10 +109,23 @@ export default function ObjectsEditor(): JSX.Element {
   const proprietaVisibili = sel ? sel.properties.filter((p) => p.name !== 'prendibile' && !membriOpposti.has(p.name)) : []
   const prendibileProp = sel?.properties.find((p) => p.name === 'prendibile') ?? null
 
-  const contenitori = objects.filter((o) => o.kind === 'contenitore' && o.id !== selId)
-  const supporti = objects.filter((o) => o.kind === 'supporto' && o.id !== selId)
+  // [Studio 1.5] Niente giri: una cosa non va dentro ciò che contiene (anche a più
+  // livelli). «La scatola è nel baule» + «Il baule è nella scatola» compilava, e tutte e
+  // due sparivano dal gioco.
+  const dentroA = (id: string, antenato: string): boolean => {
+    let cur = objects.find((o) => o.id === id)?.location?.id
+    for (let i = 0; cur && i < 50; i++) {
+      if (cur === antenato) return true
+      cur = objects.find((o) => o.id === cur)?.location?.id
+    }
+    return false
+  }
+  const contenitori = objects.filter((o) => o.kind === 'contenitore' && o.id !== selId && !(selId && dentroA(o.id, selId)))
+  const supporti = objects.filter((o) => o.kind === 'supporto' && o.id !== selId && !(selId && dentroA(o.id, selId)))
   const contenuto = sel ? objects.filter((o) => o.location?.id === sel.id) : []
-  const candidatiContenuto = sel ? objects.filter((o) => o.id !== sel.id && o.location?.id !== sel.id) : []
+  const candidatiContenuto = sel
+    ? objects.filter((o) => o.id !== sel.id && o.location?.id !== sel.id && !dentroA(sel.id, o.id) && o.kind !== 'personaggio')
+    : []
   const èContenitore = sel?.kind === 'contenitore' || sel?.kind === 'supporto'
 
   const cambiaTipo = async (k: ObjectKind): Promise<void> => {
@@ -122,24 +138,43 @@ export default function ObjectsEditor(): JSX.Element {
 
   // [1.6.0 / B1] Rende contabile l'oggetto (o ne cambia il plurale): riscrive la frase
   // «La X, plurale "…", è contabile.».
+  // [Studio 1.5] Cambiando il plurale si riscrivono, nella stessa modifica, anche le
+  // quantità («Il giocatore ha 3 pozioni.»): prima restavano col plurale vecchio e la
+  // storia non compilava più.
   const setContabile = async (plural: string): Promise<void> => {
     if (!sel) return
     const p = plural.trim()
     if (!p) return
-    await applyStatement({ op: 'countable_decl', name: sel.name, plural: p }, sel.countableSpan ?? undefined)
+    const voci: { spec?: SerializeSpec; span?: OutlineSpan | null }[] = [
+      { spec: { op: 'countable_decl', name: sel.name, plural: p }, span: sel.countableSpan ?? null }
+    ]
+    for (const q of sel.quantity ?? []) {
+      if (!q.span) continue
+      voci.push({
+        spec:
+          q.placeId === 'inventario'
+            ? { op: 'stock_player', name: p, n: q.n }
+            : { op: 'stock_place', name: p, n: q.n, place: q.placeName, prep: q.prep ?? 'in' },
+        span: q.span
+      })
+    }
+    await scriviFrasi(voci, sel.countable ? 'Plurale cambiato' : 'Reso contabile')
   }
   // Toglie «contabile». Se quella frase è anche l'UNICA definizione dell'oggetto, la si
   // rimpiazza con «è una cosa» (così l'oggetto non sparisce); le quantità restano nel
   // testo (diventano frasi inerti che i Problemi segnaleranno se serve).
+  // [Studio 1.5] Con «contabile» se ne vanno anche le quantità: senza plurale quelle
+  // frasi non compilano più.
   const togliContabile = async (): Promise<void> => {
     if (!sel || !sel.countableSpan) return
-    const soloDef = !sel.defSpan ||
-      (sel.defSpan.file === sel.countableSpan.file && sel.defSpan.line === sel.countableSpan.line)
-    if (soloDef) {
-      await applyStatement({ op: 'object_def', name: sel.name, kind: 'oggetto' }, sel.countableSpan)
-    } else {
-      await deleteStatement(sel.countableSpan, `«${sel.name}» non è più contabile`)
-    }
+    const soloDef = !sel.defSpan || stessaFrase(sel.defSpan, sel.countableSpan)
+    const voci: { spec?: SerializeSpec; span?: OutlineSpan | null; elimina?: boolean }[] = [
+      soloDef
+        ? { spec: { op: 'object_def', name: sel.name, kind: 'oggetto' }, span: sel.countableSpan }
+        : { span: sel.countableSpan, elimina: true }
+    ]
+    for (const q of sel.quantity ?? []) if (q.span) voci.push({ span: q.span, elimina: true })
+    await scriviFrasi(voci, `«${sel.name}» non è più contabile`)
   }
   // Imposta/cambia/toglie una quantità iniziale (inventario o luogo). n<=0 → toglie.
   const setQuantita = async (
@@ -158,9 +193,17 @@ export default function ObjectsEditor(): JSX.Element {
         : { op: 'stock_place', name: sel.plural, n, place: place.name, prep: place.prep ?? 'in' }
     await applyStatement(spec, span ?? undefined)
   }
-  const salvaDescrizione = async (): Promise<void> => {
+  // [Studio 1.5] Le frasi «sì o no» di un oggetto: «illumina», «è di scena».
+  const cambiaFrase = async (op: 'light_source' | 'scenery', attiva: boolean, span: OutlineSpan | null | undefined, cosa: string): Promise<void> => {
     if (!sel) return
-    await applyStatement({ op: 'description', name: sel.name, text: descBozza }, sel.descSpan)
+    if (attiva) await applyStatement({ op, name: sel.name })
+    else if (span) await deleteStatement(span, `«${sel.name}»: ${cosa} tolto`)
+  }
+  // [Studio 1.5] «X è anche in Y.»: la stessa cosa in più stanze.
+  const aggiungiAncheIn = async (stanzaId: string): Promise<void> => {
+    if (!sel) return
+    const r = rooms.find((x) => x.id === stanzaId)
+    if (r) await applyStatement({ op: 'also_in', name: sel.name, prep: 'in', place: nucleo(r.name) })
   }
   const togglePrendibile = async (): Promise<void> => {
     if (!sel) return
@@ -208,6 +251,12 @@ export default function ObjectsEditor(): JSX.Element {
       if (sel.location?.span) await deleteStatement(sel.location.span)
       return
     }
+    // [Studio 1.5] Il giocatore comincia con la cosa: «Il giocatore ha la torcia.» (l'ordine
+    // delle frasi qui non conta: la si scrive al posto della frase di prima).
+    if (targetId === 'inventario') {
+      await applyStatement({ op: 'inventory_start', name: sel.name }, sel.location?.span ?? undefined)
+      return
+    }
     const room = rooms.find((r) => r.id === targetId)
     if (room) {
       const inCoda = !definitaPrima(room.defSpan, sel.location?.span ?? null)
@@ -232,6 +281,10 @@ export default function ObjectsEditor(): JSX.Element {
     if (!sel) return
     const p = propNew.trim()
     if (!p) return
+    if (!parolaSola(p)) {
+      useStudio.setState({ editError: 'Una proprietà è una parola sola (es. «accesa», «pesante»).' })
+      return
+    }
     setPropNew('')
     await applyStatement({ op: 'property', name: sel.name, property: p })
   }
@@ -264,6 +317,10 @@ export default function ObjectsEditor(): JSX.Element {
     const a = oppA.trim().toLowerCase()
     const b = oppB.trim().toLowerCase()
     if (!a || !b || a === b) return
+    if (!parolaSola(a) || !parolaSola(b)) {
+      useStudio.setState({ editError: 'Le due proprietà opposte sono una parola ciascuna (es. «accesa» e «spenta»).' })
+      return
+    }
     if (opposites.some((p) => (p.a === a && p.b === b) || (p.a === b && p.b === a))) return
     setOppA('')
     setOppB('')
@@ -272,7 +329,7 @@ export default function ObjectsEditor(): JSX.Element {
   }
 
   const posizioneDi = (o: OutlineObject): string | undefined =>
-    o.location ? `${o.location.prep ?? 'in'} ${o.location.name}` : 'da nessuna parte'
+    o.location ? luogoDetto(o.location) : 'da nessuna parte'
 
   return (
     <div className="editor-schede">
@@ -384,6 +441,8 @@ export default function ObjectsEditor(): JSX.Element {
                   <span className="campo-etichetta">Posizione</span>
                   <select value={sel.location?.id ?? ''} onChange={(e) => void cambiaPosizione(e.target.value)}>
                     <option value="">da nessuna parte</option>
+                    <option value="inventario">con il giocatore, dall’inizio</option>
+                    {sel.location?.held && <option value={sel.location.id}>la tiene {sel.location.name}</option>}
                     <optgroup label="In una stanza">
                       {rooms.map((r) => (
                         <option key={r.id} value={r.id}>
@@ -412,12 +471,25 @@ export default function ObjectsEditor(): JSX.Element {
                   </select>
                 </label>
               </div>
-              <p className="aiuto">{KIND_AIUTO[sel.kind]}{!sel.location && ' · Senza un posto, il giocatore non lo troverà mai.'}</p>
+              <p className="aiuto">
+                {KIND_AIUTO[sel.kind]}
+                {!sel.location && ' · Senza un posto, il giocatore non lo troverà mai.'}
+                {sel.location?.held && ` · Lo tiene ${sel.location.name}: si cambia nel pannello del personaggio o nel testo.`}
+              </p>
               <label className="spunta">
                 <input type="checkbox" checked={sel.prendibile} onChange={() => void togglePrendibile()} />
                 <span>Il giocatore lo può prendere</span>
               </label>
               <CarryBonusField key={sel.id} value={sel.carryBonus} onSet={setCarryBonus} />
+              <label className="spunta" title="Una torcia, una lanterna: dove c'è, le stanze buie si vedono (se è accesa, quando ha una coppia accesa/spenta)">
+                <input type="checkbox" checked={!!sel.lightSource} onChange={(e) => void cambiaFrase('light_source', e.target.checked, sel.lightSpan, 'la luce')} />
+                <span>Fa luce («illumina»)</span>
+              </label>
+              <label className="spunta" title="Fa parte dell'arredo: non compare nell'elenco di ciò che si vede, ma si può esaminare">
+                <input type="checkbox" checked={!!sel.scenery} onChange={(e) => void cambiaFrase('scenery', e.target.checked, sel.scenerySpan, '«di scena»')} />
+                <span>È di scena (non compare fra le cose che si vedono)</span>
+              </label>
+              <AncheIn key={'anche' + sel.id} sel={sel} stanze={rooms} onAggiungi={aggiungiAncheIn} />
             </Riquadro>
 
             <Contabile
@@ -451,50 +523,27 @@ export default function ObjectsEditor(): JSX.Element {
                   ))}
                 </ul>
                 {candidatiContenuto.length > 0 && (
-                  <label className="campo">
-                    <span className="campo-etichetta">{sel.kind === 'supporto' ? 'Metti sopra' : 'Metti dentro'}</span>
-                    <select value="" onChange={(e) => void mettiContenuto(e.target.value)}>
-                      <option value="">scegli un oggetto…</option>
-                      {candidatiContenuto.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <MettiDentro
+                    key={'metti' + sel.id}
+                    etichetta={sel.kind === 'supporto' ? 'Metti sopra' : 'Metti dentro'}
+                    candidati={candidatiContenuto}
+                    onMetti={(id) => void mettiContenuto(id)}
+                  />
                 )}
               </Riquadro>
             )}
 
-            <Riquadro titolo="Descrizione" aiuto={sel.descConditional ? undefined : 'Quello che il giocatore legge quando lo esamina.'}>
-              {sel.descConditional ? (
-                <p className="nota-riquadro">Questa descrizione cambia (con «se…»): si modifica nel testo.</p>
-              ) : (
-                <>
-                  <label className="visivamente-nascosto" htmlFor="descrizione-oggetto">
-                    Descrizione di {sel.name}
-                  </label>
-                  <textarea
-                    id="descrizione-oggetto"
-                    className="campo-prosa"
-                    rows={4}
-                    placeholder="Che cosa vede il giocatore guardandolo…"
-                    value={descBozza}
-                    onChange={(e) => setDescBozza(e.target.value)}
-                  />
-                  <div className="riga-azioni">
-                    {descBozza !== sel.description && (
-                      <button className="btn btn-quieto" onClick={() => setDescBozza(sel.description ?? '')}>
-                        Lascia com’era
-                      </button>
-                    )}
-                    <button className="btn btn-primario" disabled={descBozza === sel.description} onClick={() => void salvaDescrizione()}>
-                      Scrivi la descrizione
-                    </button>
-                  </div>
-                </>
-              )}
-            </Riquadro>
+            <DescrizioneCampo
+              nome={sel.name}
+              testo={sel.description}
+              span={sel.descSpan}
+              varianti={sel.descVariants}
+              altre={sel.descExtra}
+              aiuto="Quello che il giocatore legge quando lo esamina."
+              esempio="Che cosa vede il giocatore guardandolo…"
+            />
+
+            <PostoIniziale key={'posto' + sel.id} sel={sel} />
 
             <Riquadro titolo="Stati a due valori" aiuto="Aperta o chiusa, accesa o spenta: una coppia vale per tutti gli oggetti.">
               {opposites.length === 0 && <p className="nota-riquadro">Nessuna coppia ancora.</p>}
@@ -666,9 +715,20 @@ function Contabile({
   return (
     <Riquadro titolo="Quante copie" aiuto="Un oggetto contabile si conta a copie: pozioni, frecce, monete.">
       <label className="spunta">
-        <input type="checkbox" checked={contabile} onChange={(e) => toggle(e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={contabile}
+          disabled={!contabile && sel.kind !== 'oggetto'}
+          aria-describedby={!contabile && sel.kind !== 'oggetto' ? 'contabile-no-' + sel.id : undefined}
+          onChange={(e) => toggle(e.target.checked)}
+        />
         <span>Se ne contano le copie (contabile)</span>
       </label>
+      {!contabile && sel.kind !== 'oggetto' && (
+        <p className="aiuto" id={'contabile-no-' + sel.id}>
+          Un contenitore o un supporto non si conta a copie: per renderlo contabile, prima fallo tornare una cosa semplice.
+        </p>
+      )}
       <div className="riga-campi">
         <label className="campo">
           <span className="campo-etichetta">Plurale</span>
@@ -771,15 +831,16 @@ function QuantitaRiga({
 function CarryBaseField({ value, onSet }: { value: number | null; onSet: (v: number | null) => void }): JSX.Element {
   const [v, setV] = useState(value === null ? '' : String(value))
   useEffect(() => setV(value === null ? '' : String(value)), [value])
+  const invia = useInvioUnico(String(value))
   const salva = (): void => {
     const t = v.trim()
     if (t === '') {
-      if (value !== null) onSet(null)
+      if (value !== null) invia('', async () => onSet(null))
       return
     }
     const n = parseInt(t, 10)
-    if (!Number.isNaN(n) && n !== value) onSet(n)
-    else if (Number.isNaN(n)) setV(value === null ? '' : String(value))
+    if (!Number.isNaN(n) && n >= 1 && n !== value) invia(String(n), async () => onSet(n))
+    else if (Number.isNaN(n) || n < 1) setV(value === null ? '' : String(value))
   }
   return (
     <label className="capienza" title="Quanti oggetti può tenere il giocatore (vuoto = quanti ne vuole)">
@@ -793,15 +854,157 @@ function CarryBaseField({ value, onSet }: { value: number | null; onSet: (v: num
 function CarryBonusField({ value, onSet }: { value: number; onSet: (v: number) => void }): JSX.Element {
   const [v, setV] = useState(String(value))
   useEffect(() => setV(String(value)), [value])
+  const invia = useInvioUnico(String(value))
   const salva = (): void => {
     const n = parseInt(v, 10)
-    if (!Number.isNaN(n) && n !== value) onSet(n)
-    else if (Number.isNaN(n)) setV(String(value))
+    if (!Number.isNaN(n) && n >= 0 && n !== value) invia(String(n), async () => onSet(n))
+    else if (Number.isNaN(n) || n < 0) setV(String(value))
   }
   return (
     <label className="campo campo-stretto" title="Spazi in più mentre l'oggetto è nell'inventario (0 = nessuno)">
       <span className="campo-etichetta">Dà spazi in più (come uno zaino)</span>
       <input type="number" min={0} value={v} onChange={(e) => setV(e.target.value)} onBlur={salva} onKeyDown={(e) => e.key === 'Enter' && salva()} />
     </label>
+  )
+}
+
+// [Studio 1.5 / motore 1.1] «Il posto della lampada è "…".»: come la si vede nella stanza
+// finché nessuno la sposta («Una lampada pende da un chiodo.»). Vuoto = la frase di sempre.
+function PostoIniziale({ sel }: { sel: OutlineObject }): JSX.Element {
+  const applyStatement = useStudio((s) => s.applyStatement)
+  const deleteStatement = useStudio((s) => s.deleteStatement)
+  const valore = sel.initialAppearance ?? ''
+  const [bozza, setBozza] = useState(valore)
+  useEffect(() => setBozza(valore), [valore])
+  const invia = useInvioUnico(valore)
+  const scrivi = (): void => {
+    const v = bozza.trim()
+    if (v === valore) return
+    if (!v) {
+      const span = sel.initialAppearanceSpan
+      if (span) invia('', () => deleteStatement(span, 'Posto iniziale tolto'))
+      return
+    }
+    invia(v, () => applyStatement({ op: 'initial_appearance', name: sel.name, text: v }, sel.initialAppearanceSpan ?? undefined))
+  }
+  return (
+    <Riquadro titolo="Come si vede al suo posto" aiuto="Una frase sola, mostrata nella stanza finché nessuno lo sposta. Vuoto: compare nell’elenco delle cose che si vedono.">
+      <label className="visivamente-nascosto" htmlFor={'posto-' + sel.id}>
+        Come si vede {sel.name} al suo posto
+      </label>
+      <input
+        id={'posto-' + sel.id}
+        type="text"
+        placeholder="es. Una lampada pende da un chiodo."
+        value={bozza}
+        onChange={(e) => setBozza(e.target.value)}
+        onBlur={scrivi}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') scrivi()
+          if (e.key === 'Escape') setBozza(valore)
+        }}
+      />
+    </Riquadro>
+  )
+}
+
+// [Studio 1.5 / motore 1.3] «Il muro è anche in cantina.»: la stessa cosa in più stanze.
+function AncheIn({
+  sel,
+  stanze,
+  onAggiungi
+}: {
+  sel: OutlineObject
+  stanze: { id: string; name: string }[]
+  onAggiungi: (stanzaId: string) => void
+}): JSX.Element | null {
+  const deleteStatement = useStudio((s) => s.deleteStatement)
+  const presenze = sel.alsoIn ?? []
+  const libere = stanze.filter((r) => r.id !== sel.location?.id && !presenze.some((p) => p.id === r.id))
+  const [scelta, setScelta] = useState('')
+  if (!sel.location || sel.location.id === 'inventario' || sel.location.held || !stanze.some((r) => r.id === sel.location!.id)) {
+    return null
+  }
+  return (
+    <div className="anche-in">
+      <span className="campo-etichetta">Si trova anche in</span>
+      <ul className="gettoni">
+        {presenze.length === 0 && <li className="gettoni-vuoto">nessun’altra stanza</li>}
+        {presenze.map((p) => (
+          <li key={p.id} className="gettone">
+            {p.name}
+            {p.span && (
+              <button aria-label={`Non è più anche in ${p.name}`} title="Togli" onClick={() => void deleteStatement(p.span!, `Non è più anche in ${p.name}`)}>
+                <IconaChiudi size={13} />
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {libere.length > 0 && (
+        <div className="riga-campi">
+          <label className="campo">
+            <span className="visivamente-nascosto">Un'altra stanza dove si trova</span>
+            <select value={scelta} onChange={(e) => setScelta(e.target.value)}>
+              <option value="">un’altra stanza…</option>
+              {libere.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            className="btn btn-quieto campo-pulsante"
+            disabled={!scelta}
+            onClick={() => {
+              onAggiungi(scelta)
+              setScelta('')
+            }}
+          >
+            Aggiungi
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Il menu sceglie, il pulsante fa: con un menu che agisce da solo, ogni freccia premuta per
+// scorrere le voci spostava un oggetto.
+function MettiDentro({
+  etichetta,
+  candidati,
+  onMetti
+}: {
+  etichetta: string
+  candidati: { id: string; name: string }[]
+  onMetti: (id: string) => void
+}): JSX.Element {
+  const [scelta, setScelta] = useState('')
+  return (
+    <div className="riga-campi">
+      <label className="campo">
+        <span className="campo-etichetta">{etichetta}</span>
+        <select value={scelta} onChange={(e) => setScelta(e.target.value)}>
+          <option value="">scegli un oggetto…</option>
+          {candidati.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        className="btn btn-quieto campo-pulsante"
+        disabled={!scelta}
+        onClick={() => {
+          onMetti(scelta)
+          setScelta('')
+        }}
+      >
+        {etichetta}
+      </button>
+    </div>
   )
 }

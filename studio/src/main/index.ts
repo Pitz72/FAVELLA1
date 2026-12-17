@@ -1,11 +1,27 @@
-import { app, BrowserWindow, ipcMain, shell, dialog, Menu } from 'electron'
+import { app, BrowserWindow, ipcMain, shell, dialog, Menu, screen, session } from 'electron'
 import { readFile } from 'fs/promises'
 import { existsSync } from 'fs'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { Sidecar } from './sidecar'
-import { registraFileSystemIPC, scriviFileAtomico } from './fsapi'
+import { registraFileSystemIPC, scriviFileAtomico, dentroIlProgetto, impostaDaAprire } from './fsapi'
 import { avviaAggiornamenti } from './updater'
+import { leggiImpostazioni, scriviImpostazioni } from './impostazioni'
 import type { EngineEvent, Savegame } from '../shared/protocol'
+
+// [Studio 1.5] Una sola finestra di Studio alla volta. Una seconda apertura (anche il
+// doppio clic su un .fav) passa alla prima: due Studio sulla stessa storia salvavano uno
+// sopra l'altro senza accorgersene.
+const primaIstanza = app.requestSingleInstanceLock()
+if (!primaIstanza) app.quit()
+
+/** Il primo .fav fra gli argomenti di avvio (il doppio clic su una storia), se c'è. */
+function storiaDagliArgomenti(argv: string[]): string | null {
+  const f = argv.slice(1).find((a) => !a.startsWith('-') && a.toLowerCase().endsWith('.fav') && existsSync(a))
+  return f ? resolve(f) : null
+}
+
+/** In sviluppo la pagina la serve Vite; nell'app installata mai (niente variabili d'ambiente). */
+const DEV_URL = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL']
 
 let mainWindow: BrowserWindow | null = null
 let gameWindow: BrowserWindow | null = null
@@ -33,19 +49,58 @@ function esciDavvero(): void {
   })
 }
 
+// [Studio 1.5] Il renderer deve dire «ho ricevuto la domanda» entro qualche secondo:
+// se non lo fa (bloccato, o la pagina non c'è più) si chiede qui, con un dialogo del
+// sistema. Prima Studio poteva diventare impossibile da chiudere.
+let attesaRisposta: NodeJS.Timeout | null = null
+let dialogoNonRisponde = false
+
+async function chiediSeChiudereComunque(): Promise<void> {
+  const w = mainWindow
+  if (dialogoNonRisponde || !w || w.isDestroyed()) return
+  dialogoNonRisponde = true
+  try {
+    const r = await dialog.showMessageBox(w, {
+      type: 'warning',
+      buttons: ['Chiudi comunque', 'Aspetta'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Favella Studio',
+      message: 'Favella Studio non risponde.',
+      detail: 'Se lo chiudi adesso, le modifiche non salvate vanno perse.'
+    })
+    if (r.response === 0) esciDavvero()
+  } finally {
+    dialogoNonRisponde = false
+  }
+}
+
 /** Chiede al renderer di gestire la chiusura; senza finestra si esce subito. */
 function chiediChiusura(): void {
+  if (uscitaInCorso) return
+  const w = mainWindow
   // Un renderer andato in crash non può più rispondere: si esce senza chiedere.
-  if (
-    mainWindow &&
-    !mainWindow.isDestroyed() &&
-    !mainWindow.webContents.isDestroyed() &&
-    !mainWindow.webContents.isCrashed()
-  ) {
-    mainWindow.webContents.send('app:request-close')
-  } else {
+  if (!w || w.isDestroyed() || w.webContents.isDestroyed() || w.webContents.isCrashed()) {
     esciDavvero()
+    return
   }
+  // La domanda deve vedersi: anche con la finestra ridotta a icona o dietro a un'altra.
+  if (w.isMinimized()) w.restore()
+  w.show()
+  w.focus()
+  w.webContents.send('app:request-close')
+  if (!attesaRisposta) {
+    attesaRisposta = setTimeout(() => {
+      attesaRisposta = null
+      void chiediSeChiudereComunque()
+    }, 4000)
+  }
+}
+
+/** Ricorda dove e quanto grande era la finestra principale. */
+function ricordaFinestra(w: BrowserWindow): void {
+  const b = w.getNormalBounds()
+  scriviImpostazioni({ finestra: { x: b.x, y: b.y, width: b.width, height: b.height, massimizzata: w.isMaximized() } })
 }
 
 // Chi sta usando la partita nel motore: lo Studio (la Prova) o la finestra di gioco. La
@@ -78,9 +133,19 @@ function impostaMenu(): void {
 }
 
 function createWindow(): void {
+  // [Studio 1.5] Si riapre dove la si era lasciata, se quel posto è ancora su uno schermo.
+  const salvata = leggiImpostazioni().finestra
+  const visibile =
+    salvata && salvata.x !== undefined && salvata.y !== undefined
+      ? screen.getAllDisplays().some((d) => {
+          const a = d.workArea
+          return salvata.x! < a.x + a.width - 80 && salvata.x! + salvata.width > a.x + 80 && salvata.y! >= a.y - 10 && salvata.y! < a.y + a.height - 80
+        })
+      : false
   mainWindow = new BrowserWindow({
-    width: 1400,
-    height: 900,
+    width: salvata?.width ?? 1400,
+    height: salvata?.height ?? 900,
+    ...(visibile ? { x: salvata!.x, y: salvata!.y } : {}),
     minWidth: 900,
     minHeight: 600,
     show: false,
@@ -92,10 +157,14 @@ function createWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      // Il controllo ortografico scaricherebbe i dizionari da internet (su Linux): Studio
+      // non si collega da solo, e le storie hanno parole inventate.
+      spellcheck: false
     }
   })
   mainWindow.setMenuBarVisibility(false)
+  if (salvata?.massimizzata) mainWindow.maximize()
 
   // Senza menu non ci sono più le scorciatoie degli strumenti di sviluppo: in sviluppo
   // (non nell'app installata) si rimettono a mano.
@@ -110,19 +179,33 @@ function createWindow(): void {
 
   // Guardia «modifiche non salvate»: vedi chiediChiusura / esciDavvero.
   mainWindow.on('close', (e) => {
+    if (mainWindow && !mainWindow.isDestroyed()) ricordaFinestra(mainWindow)
     if (uscitaConfermata) return
     e.preventDefault()
     chiediChiusura()
   })
-
-  // Apri i link esterni nel browser di sistema, non in una finestra Electron.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
-    return { action: 'deny' }
+  // La pagina bloccata (un ciclo senza fine) o andata in crash: lo si dice, e si offre
+  // di ricaricarla. Prima la si perdeva in silenzio e la chiusura usciva senza chiedere.
+  mainWindow.on('unresponsive', () => void chiediSeChiudereComunque())
+  mainWindow.webContents.on('render-process-gone', async (_e, dettagli) => {
+    if (uscitaInCorso || dettagli.reason === 'clean-exit') return
+    const w = mainWindow
+    if (!w || w.isDestroyed()) return
+    const r = await dialog.showMessageBox(w, {
+      type: 'error',
+      buttons: ['Riapri', 'Esci'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Favella Studio',
+      message: 'La finestra di Favella Studio si è chiusa per un errore.',
+      detail: 'Riaprila: le storie salvate sono al sicuro sul disco; il testo non ancora salvato, purtroppo, no.'
+    })
+    if (r.response === 0) w.reload()
+    else esciDavvero()
   })
 
   // Dev: URL del renderer servito da Vite (HMR). Prod: file statico buildato.
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  const devUrl = DEV_URL
   if (devUrl) {
     mainWindow.loadURL(devUrl)
   } else {
@@ -134,6 +217,7 @@ function createGameWindow(): void {
   // Finestra di gioco dedicata (stile Godot): stessa build del renderer, caricata
   // con l'hash '#game' che ne seleziona la radice React (vedi main.tsx).
   if (gameWindow && !gameWindow.isDestroyed()) {
+    if (gameWindow.isMinimized()) gameWindow.restore()
     gameWindow.focus()
     gameWindow.webContents.send('game-relaunch', gameLaunch)
     return
@@ -151,7 +235,8 @@ function createGameWindow(): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      spellcheck: false
     }
   })
   gameWindow.setMenuBarVisibility(false)
@@ -162,7 +247,7 @@ function createGameWindow(): void {
     annunciaProprietario('studio')
   })
 
-  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  const devUrl = DEV_URL
   if (devUrl) {
     gameWindow.loadURL(`${devUrl}#game`)
   } else {
@@ -172,27 +257,73 @@ function createGameWindow(): void {
 
 function startSidecar(): void {
   const emit = (event: EngineEvent): void => {
-    // In chiusura la finestra può essere già distrutta: non scriverci sopra.
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-      mainWindow.webContents.send('engine-event', event)
+    // A tutte e due le finestre: anche quella di gioco deve sapere che il motore è
+    // ripartito. In chiusura una finestra può essere già distrutta: non scriverci sopra.
+    for (const w of [mainWindow, gameWindow]) {
+      if (w && !w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('engine-event', event)
     }
   }
   sidecar = new Sidecar(emit)
   sidecar.start()
 }
 
+// [Studio 1.5] Nessuna finestra di Studio va altrove: niente navigazione, niente finestre
+// nuove, niente permessi (microfono, posizione…). I link esterni si aprono nel browser,
+// e solo se sono pagine web.
+app.on('web-contents-created', (_e, contenuti) => {
+  contenuti.on('will-navigate', (ev, url) => {
+    if (DEV_URL && url.startsWith(DEV_URL)) return
+    ev.preventDefault()
+  })
+  contenuti.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\//i.test(url)) void shell.openExternal(url).catch(() => undefined)
+    return { action: 'deny' }
+  })
+})
+
+// Una seconda apertura di Studio: si porta davanti questa, e si apre la storia passata.
+app.on('second-instance', (_e, argv) => {
+  const w = mainWindow
+  if (w && !w.isDestroyed()) {
+    if (w.isMinimized()) w.restore()
+    w.show()
+    w.focus()
+  }
+  const storia = storiaDagliArgomenti(argv)
+  if (storia) {
+    impostaDaAprire(storia)
+    w?.webContents.send('app:file-da-aprire')
+  }
+})
+
 app.whenReady().then(() => {
+  if (!primaIstanza) return
   impostaMenu()
-  // Canale RPC unico: il renderer chiede, il main inoltra al sidecar.
+  session.defaultSession.setPermissionRequestHandler((_w, _permesso, risposta) => risposta(false))
+  impostaDaAprire(storiaDagliArgomenti(process.argv))
+  // Canale RPC unico: il renderer chiede, il main inoltra al sidecar. Un percorso di
+  // storia deve stare nel progetto aperto (il motore legge dal disco quello che gli si dà).
   ipcMain.handle('rpc', async (_e, method: string, params: unknown) => {
-    if (!sidecar) throw new Error('Sidecar non inizializzato')
+    if (!sidecar) throw new Error('Il motore non è ancora partito.')
+    const percorso = (params as { path?: unknown } | null)?.path
+    if (typeof percorso === 'string' && !dentroIlProgetto(percorso)) {
+      throw new Error('Accesso negato: la storia è fuori dalla cartella del progetto.')
+    }
     return sidecar.request(method, params)
   })
   ipcMain.handle('sidecar:status', () => sidecar?.getStatus() ?? 'stopped')
+  ipcMain.handle('sidecar:detail', () => sidecar?.getDetail() ?? '')
   ipcMain.handle('sidecar:lastError', () => sidecar?.getLastStderr() ?? '')
   ipcMain.handle('sidecar:restart', async () => {
-    await sidecar?.stop()
-    startSidecar()
+    if (sidecar) await sidecar.restart()
+    else startSidecar()
+  })
+  // Il renderer ha ricevuto la domanda di chiusura: non serve il dialogo di riserva.
+  ipcMain.on('app:close-ack', () => {
+    if (attesaRisposta) {
+      clearTimeout(attesaRisposta)
+      attesaRisposta = null
+    }
   })
   ipcMain.on('game:claim', (_e, chi: Proprietario) => annunciaProprietario(chi))
 
@@ -294,7 +425,7 @@ app.on('window-all-closed', () => {
 // dalla guardia «modifiche non salvate». Lo stop del motore (graduale, max ~3 s, niente
 // processi Python orfani) avviene in esciDavvero, dopo la conferma.
 app.on('before-quit', (e) => {
-  if (uscitaConfermata) return
+  if (uscitaConfermata || !primaIstanza) return
   e.preventDefault()
   chiediChiusura()
 })

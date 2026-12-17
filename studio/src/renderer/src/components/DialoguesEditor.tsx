@@ -1,82 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useStudio } from '../store'
-import type {
-  RuleCondition,
-  DialoguesMenu,
-  DialogueNode,
-  DialogueOptionView,
-  SerializeSpec,
-  OutlineSpan
-} from '../../../shared/protocol'
-import { DialogueNodeForm, DialogueOptionForm } from './DialogueForms'
-import { CMP_LABELS, operandoText, conseqRepresentable, conseqText } from './logicBuilder'
+import type { DialoguesMenu, DialogueNode, DialogueLine, DialogueOptionView, DialogueTopic, SerializeSpec, OutlineSpan } from '../../../shared/protocol'
+import { DialogueNodeForm, DialogueOptionForm, DialogueLineForm, DialogueTopicForm } from './DialogueForms'
+import { condText, conseqText, condRepresentable, conseqRepresentable } from './logicBuilder'
 import { NonPronto, Vuoto } from './Elenco'
 import { IconaAggiorna, IconaCestino, IconaChiudi, IconaIngranaggio, IconaMatita, IconaPersona, IconaPiu, IconaStella } from './Icone'
 
-// --- Riassunti leggibili delle condizioni/conseguenze (per le righe in sola lettura) ---
-
-function gruppo(c: RuleCondition): string {
-  return c.op === 'and' || c.op === 'or' ? `(${condText(c)})` : condText(c)
-}
-
-function condText(c: RuleCondition): string {
-  switch (c.op) {
-    case 'has':
-      return `il giocatore ha ${c.name}`
-    case 'prop':
-      return `${c.name} è ${c.prop}`
-    case 'var':
-      return `${c.name} è ${c.value}`
-    case 'count':
-      return `${c.name} ${CMP_LABELS[c.cmp]} ${operandoText(c.value)}`
-    case 'playerIn':
-      return `il giocatore è in ${c.name}`
-    case 'varEq':
-      return `${c.name} è come ${c.other}`
-    case 'chance':
-      return `càpita (${c.num} su ${c.den})`
-    case 'not': {
-      const t = c.term
-      if (t.op === 'has') return `il giocatore non ha ${t.name}`
-      if (t.op === 'prop') return `${t.name} non è ${t.prop}`
-      if (t.op === 'var') return `${t.name} non è ${t.value}`
-      if (t.op === 'varEq') return `${t.name} non è come ${t.other}`
-      if (t.op === 'playerIn') return `il giocatore non è in ${t.name}`
-      return `non ${gruppo(t)}`
-    }
-    case 'and':
-      return c.terms.map(gruppo).join(' e ')
-    case 'or':
-      return c.terms.map(gruppo).join(' oppure ')
-    default:
-      return '…'
-  }
-}
-
-function condRepresentable(c: RuleCondition | null): boolean {
-  if (!c) return true
-  switch (c.op) {
-    case 'has':
-    case 'prop':
-    case 'var':
-    case 'playerIn':
-    case 'count':
-    case 'varEq':
-    case 'chance':
-      return true
-    case 'not':
-      return ['has', 'prop', 'var', 'playerIn', 'varEq'].includes(c.term.op)
-    case 'and':
-    case 'or':
-      return c.terms.every(condRepresentable)
-    default:
-      return false // 'unknown'
-  }
-}
-
-// Un'opzione è modificabile in-place solo se l'editor sa rigenerarla; i costrutti
-// dei Temi 1-5 (operando dinamico, varEq, chance, varCopy, pick) non lo sono ancora
-// → resta in sola lettura con «✎ testo» per modificarla a mano senza corromperla.
+// Un'opzione si modifica sul posto se l'editor sa riscriverla (dal sidecar 0.16 sempre,
+// salvo forme che questa versione di Studio non conosce e che non portano il loro testo).
 function optionRepresentable(o: DialogueOptionView): boolean {
   return condRepresentable(o.condition) && o.consequences.every(conseqRepresentable)
 }
@@ -111,7 +42,7 @@ function OptionRow({
   option: DialogueOptionView
   nodeLabel: string
   menu: DialoguesMenu
-  onAdvanced: () => void
+  onAdvanced: (o: DialogueOptionView) => void
 }): JSX.Element {
   const applyStatement = useStudio((s) => s.applyStatement)
   const deleteStatement = useStudio((s) => s.deleteStatement)
@@ -132,9 +63,16 @@ function OptionRow({
   const editable = optionRepresentable(option)
   const span = option.span ?? undefined
 
+  // [Studio 1.5] La frase si costruisce dalle BOZZE (il testo e il nodo che si stanno
+  // scrivendo), non dalla risposta com'era: prima un clic su «chiude» subito dopo aver
+  // cambiato il testo riscriveva il testo vecchio sopra quello nuovo.
+  const bozzaTesto = text.trim() || option.text
   const salva = (ov: { text?: string; outcome?: 'conduce' | 'chiude'; dest?: string }): void => {
-    void applyStatement(optionSpec(option, nodeLabel, ov), span)
+    void applyStatement(optionSpec(option, nodeLabel, { text: bozzaTesto, ...ov }), span)
   }
+  // Il clic sui pulsanti non toglie il fuoco al campo del testo: niente scrittura «al
+  // lasciare il campo» in corsa con quella del pulsante (che porta già le bozze).
+  const tieniFuoco = (e: React.MouseEvent): void => e.preventDefault()
 
   if (!editable) {
     return (
@@ -179,19 +117,25 @@ function OptionRow({
         placeholder="testo della risposta"
         onChange={(e) => setText(e.target.value)}
         onBlur={() => {
-          if (text.trim() && text !== option.text) salva({ text })
+          if (text.trim() && text.trim() !== option.text) salva({ text: text.trim() })
           else setText(option.text)
         }}
       />
-      <div className="objed-seg dlg-opt-esito">
+      <div className="objed-seg dlg-opt-esito" role="radiogroup" aria-label="Che cosa fa la risposta">
         <button
+          role="radio"
+          aria-checked={option.outcome === 'chiude'}
           className={option.outcome === 'chiude' ? 'on' : ''}
+          onMouseDown={tieniFuoco}
           onClick={() => option.outcome !== 'chiude' && salva({ outcome: 'chiude' })}
         >
           chiude
         </button>
         <button
+          role="radio"
+          aria-checked={option.outcome === 'conduce'}
           className={option.outcome === 'conduce' ? 'on' : ''}
+          onMouseDown={tieniFuoco}
           onClick={() =>
             option.outcome !== 'conduce' &&
             salva({ outcome: 'conduce', dest: option.dest ?? menu.nodeLabels[0] ?? '' })
@@ -228,7 +172,13 @@ function OptionRow({
           ))}
         </span>
       )}
-      <button className="btn-icona" aria-label="Condizione e conseguenze" title="Condizione e conseguenze" onClick={onAdvanced}>
+      <button
+        className="btn-icona"
+        aria-label="Condizione e conseguenze"
+        title="Condizione e conseguenze"
+        onMouseDown={tieniFuoco}
+        onClick={() => onAdvanced({ ...option, text: bozzaTesto, dest: option.outcome === 'conduce' ? dest.trim() || option.dest : option.dest })}
+      >
         <IconaIngranaggio />
       </button>
       {span && (
@@ -248,7 +198,8 @@ function NodeCard({
   isEntry,
   npcName,
   npcStartSpan,
-  onOption
+  onOption,
+  onLine
 }: {
   node: DialogueNode
   menu: DialoguesMenu
@@ -256,11 +207,16 @@ function NodeCard({
   npcName: string | null
   npcStartSpan: OutlineSpan | null
   onOption: (option: DialogueOptionView | null) => void
+  /** Apre il modulo di una battuta con una condizione (null = una nuova). */
+  onLine: (line: DialogueLine | null) => void
 }): JSX.Element {
   const applyStatement = useStudio((s) => s.applyStatement)
   const appendStatements = useStudio((s) => s.appendStatements)
   const renameDialogueNode = useStudio((s) => s.renameDialogueNode)
   const deleteDialogueNode = useStudio((s) => s.deleteDialogueNode)
+  const deleteStatement = useStudio((s) => s.deleteStatement)
+  const requestReveal = useStudio((s) => s.requestReveal)
+  const condizionali = (node.lines ?? []).filter((l) => l.condition !== null || l.conditionText)
 
   const [line, setLine] = useState(node.line)
   useEffect(() => setLine(node.line), [node.line])
@@ -332,6 +288,7 @@ function NodeCard({
           <input
             className="dlg-label-input"
             type="text"
+            aria-label="Il nuovo nome del nodo"
             value={labelDraft}
             autoFocus
             onChange={(e) => setLabelDraft(e.target.value)}
@@ -409,7 +366,11 @@ function NodeCard({
         />
       ) : (
         <div className="dlg-addline">
-          <span className="nota-riquadro">Questo nodo è citato ma non ha battuta.</span>
+          <span className="nota-riquadro">
+            {condizionali.length > 0
+              ? 'Qui ci sono solo battute con una condizione: aggiungi quella di sempre (detta quando nessuna condizione è vera).'
+              : 'Questo nodo è citato ma non ha battuta.'}
+          </span>
           <div className="ruleform-when">
             <select aria-label="Chi parla" value={newSpeaker} onChange={(e) => setNewSpeaker(e.target.value)}>
               {menu.objects.map((o) => (
@@ -432,6 +393,41 @@ function NodeCard({
         </div>
       )}
 
+      {(condizionali.length > 0 || node.lineSpan) && (
+        <div className="dlg-condizionali">
+          {condizionali.map((l, k) => (
+            <div key={k} className="dlg-opt-row">
+              <span className="dlg-opt-if">se {l.conditionText || '…'}</span>
+              <span className="dlg-opt-text">“{l.text}”</span>
+              {l.span && condRepresentable(l.condition) ? (
+                <button className="btn btn-quieto btn-piccolo" aria-label={`Modifica la battuta «${l.text}»`} onClick={() => onLine(l)}>
+                  <IconaMatita />
+                  Modifica
+                </button>
+              ) : (
+                l.span && (
+                  <button className="btn btn-quieto btn-piccolo" onClick={() => requestReveal(l.span!.file, l.span!.line, 1)}>
+                    <IconaMatita />
+                    Nel testo
+                  </button>
+                )
+              )}
+              {l.span && (
+                <button className="btn-icona" aria-label={`Togli la battuta «${l.text}»`} title="Togli questa battuta" onClick={() => void deleteStatement(l.span!, 'Battuta tolta')}>
+                  <IconaChiudi />
+                </button>
+              )}
+            </div>
+          ))}
+          {node.speaker && (
+            <button className="btn btn-quieto btn-piccolo" title="Una battuta che il personaggio dice solo quando una condizione è vera" onClick={() => onLine(null)}>
+              <IconaPiu size={14} />
+              Battuta con una condizione
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="dlg-options">
         {node.options.map((o, j) => (
           <OptionRow
@@ -439,7 +435,7 @@ function NodeCard({
             option={o}
             nodeLabel={node.label}
             menu={menu}
-            onAdvanced={() => onOption(o)}
+            onAdvanced={(oo) => onOption(oo)}
           />
         ))}
         <button
@@ -488,12 +484,15 @@ export default function DialoguesEditor(): JSX.Element {
     span: OutlineSpan | null
   } | null>(null)
   const [promote, setPromote] = useState('')
+  const [lineModal, setLineModal] = useState<{ node: DialogueNode; line: DialogueLine | null } | null>(null)
+  const [topicModal, setTopicModal] = useState<{ topic: DialogueTopic | null } | null>(null)
 
   if (!isFav) return <NonPronto cosa="i dialoghi" stato="nessun-file" />
   if (!dialogues) return <NonPronto cosa="i dialoghi" stato={loading ? 'carico' : 'vuoto'} onRiprova={() => void loadDialogues()} />
   if (!dialogues.ok) return <NonPronto cosa="i dialoghi" stato="errori" onRiprova={() => void loadDialogues()} />
 
   const { npcs, nodes, menu } = dialogues
+  const topics = dialogues.topics ?? []
   const npcById = new Map(npcs.map((n) => [n.id, n]))
   const nonNpc = menu.objects.filter((o) => !npcById.has(o.id))
 
@@ -528,6 +527,8 @@ export default function DialoguesEditor(): JSX.Element {
           onDone={() => setOptionModal(null)}
         />
       )}
+      {lineModal && <DialogueLineForm menu={menu} node={lineModal.node} line={lineModal.line} onDone={() => setLineModal(null)} />}
+      {topicModal && <DialogueTopicForm menu={menu} topic={topicModal.topic} onDone={() => setTopicModal(null)} />}
 
       <div className="ruled-body">
         {/* ① PERSONAGGI */}
@@ -562,7 +563,10 @@ export default function DialoguesEditor(): JSX.Element {
                 className="btn-icona"
                 aria-label={`${n.name} non è più un personaggio`}
                 title="Non è più un personaggio (l’oggetto resta)"
-                onClick={() => void deleteStatement(n.defSpan!, `${n.name} non è più un personaggio`)}
+                // La frase che lo fa personaggio può essere la SOLA che lo definisce: si
+                // riscrive come cosa (prima la si toglieva, e tutte le frasi che lo
+                // citavano diventavano errori).
+                onClick={() => void applyStatement({ op: 'object_def', name: n.name, kind: 'oggetto' }, n.defSpan)}
               >
                 <IconaChiudi />
               </button>
@@ -609,9 +613,57 @@ export default function DialoguesEditor(): JSX.Element {
               npcName={npc?.name ?? null}
               npcStartSpan={npc?.startSpan ?? null}
               onOption={(o) => setOptionModal({ nodeLabel: nd.label, option: o, span: o?.span ?? null })}
+              onLine={(l) => setLineModal({ node: nd, line: l })}
             />
           )
         })}
+
+        {/* ③ ARGOMENTI DI CONVERSAZIONE */}
+        <div className="dlg-section-testa">
+          <h3 className="dlg-section-title">Argomenti («chiedi a … di …»)</h3>
+          <button className="btn btn-quieto btn-piccolo" disabled={npcs.length === 0} onClick={() => setTopicModal({ topic: null })}>
+            <IconaPiu size={14} />
+            Nuovo argomento
+          </button>
+        </div>
+        {topics.length === 0 && (
+          <p className="nota-riquadro">
+            Nessun argomento. Un argomento risponde a «chiedi a {npcs[0]?.name ?? 'qualcuno'} di …»: accanto ai dialoghi a scelta, non al loro posto.
+          </p>
+        )}
+        <ul className="ruled-lista" aria-label="Argomenti di conversazione">
+          {topics.map((t, i) => (
+            <li key={'t' + i} className="rule-card">
+              <div className="rule-head">
+                <span className="rule-verb">chiedi a {t.npcName} di</span>
+                <span className="rule-target">{t.keys.map((k) => `«${k}»`).join(' oppure ')}</span>
+                {t.span && (
+                  <>
+                    <button className="btn btn-quieto btn-piccolo" aria-label={`Modifica l’argomento ${t.keys[0] ?? ''}`} onClick={() => setTopicModal({ topic: t })}>
+                      <IconaMatita />
+                      Modifica
+                    </button>
+                    <button className="btn-icona" aria-label={`Elimina l’argomento ${t.keys[0] ?? ''}`} title="Elimina questo argomento" onClick={() => void deleteStatement(t.span!, 'Argomento tolto')}>
+                      <IconaChiudi />
+                    </button>
+                  </>
+                )}
+              </div>
+              {t.condition && <div className="rule-when">se {condText(t.condition)}</div>}
+              {t.response ? <div className="rule-say">di’ “{t.response}”</div> : <div className="rule-when">(in silenzio)</div>}
+              {t.consequences.length > 0 && (
+                <ul className="rule-then" aria-label="Conseguenze">
+                  {t.consequences.map((c, j) => (
+                    <li key={j} className="rule-chip">
+                      {conseqText(c)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {t.thenSay && <div className="rule-say">poi di’ “{t.thenSay}”</div>}
+            </li>
+          ))}
+        </ul>
       </div>
     </div>
   )

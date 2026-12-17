@@ -1,8 +1,110 @@
 # Changelog — Favella Studio
 
 Tutte le versioni rilevanti dell'IDE Favella Studio. Il versioning è indipendente
-da quello del linguaggio/motore FAVELLA (dentro Studio 1.4.0 c'è il motore **v1.6.0**).
+da quello del linguaggio/motore FAVELLA (dentro Studio 1.5.0 c'è il motore **v1.6.3**).
 Schema: [SemVer](https://semver.org/lang/it/).
+
+## [1.5.0] — 2026-12-17 — Il motore 1.6.3, e i pannelli che toccano solo la frase giusta
+
+Dentro c'è il motore **FAVELLA 1.6.3** (sidecar **0.16.0**). È una revisione completa: i
+pannelli coprono tutte le frasi del linguaggio, il testo dell'autore non si rovina più
+in nessuno dei casi che abbiamo trovato, e l'app è più accessibile e più solida. Le
+storie scritte con le versioni di prima si aprono e si giocano come prima.
+
+### Il testo resta tuo
+- **Solo la frase, non la riga.** Ogni frase ha ora la sua posizione esatta (colonne
+  comprese): un pannello cambia o toglie quella, e se sulla stessa riga ci sono un'altra
+  frase o un commento, restano. Prima si riscriveva la riga intera.
+- **Mai sulla riga sbagliata.** Se il testo cambia mentre si usa un pannello (si scrive
+  accanto, due clic veloci, un campo che si salva quando lo si lascia), la modifica non
+  si applica a righe che nel frattempo sono diventate altre frasi: Studio la ferma,
+  aggiorna i pannelli e chiede di ripeterla. Prima poteva cancellare una frase vicina.
+- **«Testo accanto» segue il testo** mentre lo si scrive (prima solo cambiando linguetta).
+- **Niente frasi doppie:** Invio seguito da Tab, o un doppio clic su «Crea», scrivevano la
+  stessa frase due volte; un clic su «chiude» subito dopo aver cambiato il testo di una
+  risposta rimetteva il testo vecchio.
+- **Riscrittura fedele.** Regole, eventi, demoni, arrivi, argomenti e risposte si
+  riscrivono come li aveva scritti l'autore: «la sete», «sulla plancia», «adesso», il
+  ramo «altrimenti». Riaprire e salvare senza cambiare niente lascia il testo identico.
+- **Contatori:** «moltiplica», «dividi» e «resto» diventavano «diminuisci» alla prima
+  riscrittura della regola. Corretto.
+- **File inclusi:** un file incluso con «..», «./» o «moduli\stanze.fav», o su una
+  cartella di rete, non si apre più due volte e non riceve modifiche calcolate su un
+  altro testo. «Salva con nome» sopra un file già aperto non perde più le modifiche.
+- **Oggetti contabili:** cambiare il plurale riscrive anche le quantità; togliere
+  «contabile» toglie anche le quantità (prima la storia non compilava più). Un
+  contenitore non si può rendere contabile.
+- **Personaggi e contatori:** «non è più un personaggio» non cancella la cosa; eliminare
+  un contatore toglie anche il suo intervallo.
+- **Uscite:** un collegamento nuovo non ruba più in silenzio l'uscita di un'altra stanza;
+  il ritorno automatico si lega alla frase giusta anche con due collegamenti fra le stesse
+  stanze; «senza ritorno» compare solo se è scritto. La mappa mostra tutte le direzioni
+  fra due stanze e le uscite che riportano nella stessa stanza.
+- **Le quadre letterali** («\[5\]») si vedono nei campi come le scrive l'autore.
+- **Frasi con l'accordo giusto:** «Le chiavi sono in cucina», «Le chiavi si chiamano
+  anche…», «Il giocatore può portare 1 oggetto», «Lo zaino dà 1 spazio», «Ci sono 2
+  pozioni nella scatola», «Il corridoio è buio». Svuotare una descrizione la toglie.
+- **Convalide:** proprietà, valori di uno stato e categorie sono una parola sola; un
+  nome con punti o virgolette viene rifiutato prima di scrivere una frase che non compila.
+- **Annulla:** l'«Annulla» di un avviso annulla quella modifica, non l'ultima fatta.
+
+### Pannelli nuovi e completi
+- **Presentazione** (Regole → Presentazione): titolo, autore, prologo, IFID, riga di stato,
+  messaggi del motore, testi con nome, uscite anonime, demoni a fine turno.
+- **Regole:** arrivi, demoni «dopo N turni», più verbi per regola, «per la prima volta»,
+  «e poi dire», «e basta», bersagli per categoria, ramo «altrimenti», condizioni negate
+  per intero, e tutte le conseguenze del linguaggio (moltiplica, dividi, limita, collega,
+  scollega, dai, relazioni, segnali, teletrasporto…).
+- **Dialoghi:** battute con una condizione e argomenti («Se chiedi a … di …»).
+- **Stanze e oggetti:** varianti e descrizioni con condizione, stanza buia, «illumina»,
+  «di scena», «è anche in», il posto iniziale, il giocatore che comincia con una cosa, un
+  personaggio che ne tiene una.
+- **Parole:** i verbi che non fanno passare il tempo.
+
+### La Prova
+- Il racconto si costruisce dagli eventi del motore: una riga che comincia con «1.», «>»
+  o «---» scritta dall'autore non sparisce più e non diventa un comando o un titolo.
+- Dopo la fine si può ancora scrivere ANNULLA, RICOMINCIA, CARICA (come dice il motore).
+- I salvataggi portano l'impronta della partita: se la storia è cambiata, al
+  caricamento Studio lo dice.
+- La mappa da modificare mostra sempre il testo, anche con una partita aperta; quella
+  della Prova mostra il mondo giocato.
+- Chiusa la finestra di gioco a parte, la Prova non riprende di nascosto quella partita.
+
+### Accessibilità
+- Il fuoco non si perde mai mentre si gioca (campi e pulsanti non si disabilitano mentre
+  il motore risponde); dopo una risposta resta dov'era, o va alla prima risposta di un
+  dialogo. PagSu/PagGiù nel campo del comando scorrono il racconto, che scorre all'inizio
+  del turno nuovo.
+- Le finestre di dialogo rendono inerte il resto della pagina, leggono il loro
+  sottotitolo, mostrano dentro di sé l'errore di una scrittura fallita e restano aperte
+  (prima si chiudevano perdendo quello che si era scritto).
+- Gli avvisi si leggono una volta sola, gli errori restano 20 secondi e non spariscono
+  mentre il puntatore o il fuoco ci stanno sopra.
+- Il titolo della finestra dice file, sezione e modifiche da salvare; cambiando sezione
+  da tastiera il fuoco va al titolo della sezione.
+- Ingrandimento fino al 300%; con finestre strette o molto ingrandite il testo accanto va
+  sotto il pannello, il racconto della Prova viene prima di tutto, le finestre di dialogo
+  scorrono per intero.
+- Colori forzati di Windows (Contrasto elevato); etichette e ruoli sui campi dei moduli
+  di stati e relazioni; «Metti dentro» e «Includi un file» hanno il loro pulsante (prima
+  agivano a ogni freccia del menu); mappa usabile da tastiera; uscita dall'editor con Esc
+  e poi Tab; animazioni che non pulsano all'infinito.
+
+### L'app
+- **Electron 45** (era 31) ed electron-builder 26; l'installer non copia più a parte le
+  librerie dell'interfaccia, che sono già dentro il codice dell'app: è molto più leggero.
+- Doppio clic su un file `.fav` apre Studio (una sola finestra); la finestra ricorda
+  posizione e grandezza; un motore che non risponde si riavvia da solo; un aggiornamento
+  scaricato si verifica di nuovo prima di installarlo; i file si salvano in modo atomico;
+  niente navigazione fuori dall'app, link esterni solo https.
+
+### Sidecar 0.16.0
+- Una sola compilazione per tutti i pannelli (analisi in cache), span con colonne,
+  `world.story`, `session.save` v2 (sorgenti, impronta, versione del motore), eventi
+  `comando` nel caricamento, quadre letterali nei modelli, nuove frasi serializzabili.
+
+---
 
 ## [1.4.0] — Editor dedicati ai costrutti 1.6.0 (in attesa di integrazione nella catena Studio)
 
@@ -51,6 +153,8 @@ fonte di verità); ciò che non è ancora rappresentabile a UI passa intatto.
   (`analizza_variabili.computed`, `analizza_outline.countable/quantity`,
   `analizza_regole.procedures`): **VERSIONE_SIDECAR 0.13.0 → 0.15.0**.
 
+---
+
 ## [1.3.0] — 2026-10-24 — Il motore FAVELLA 1.6.0
 
 Dentro c'è il motore **1.6.0**, «le frontiere nuove». Le frasi nuove si scrivono nell'editor
@@ -85,6 +189,8 @@ restano nel testo, intatte, e passano indenni per il riordino e la rinomina.
 - Riordinare una storia 1.6.0 conserva ogni costrutto e non cambia il gioco (stessa impronta
   di partita). Le frasi non ancora coperte da un editor dedicato finiscono in fondo al file,
   verbatim: valide e intatte.
+
+---
 
 ## [1.2.3] — 2026-10-15 — Il motore FAVELLA 1.5.0
 

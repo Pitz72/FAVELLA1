@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useInVolo } from '../utils/invio'
 import { useStudio } from '../store'
 import type {
   RelationDecl,
@@ -235,11 +236,11 @@ function RelazioneForm({ onDone }: { onDone: () => void }): JSX.Element {
   const libero = nome.length > 0 && !usate.has(nome)
   const valido = libero
 
+  const [inVolo, esegui] = useInVolo()
   const crea = async (): Promise<void> => {
     const loc = locuzione.trim()
     if (!loc) return
-    await appendStatements([{ op: 'relation_decl', locution: loc, arity: arieta, reciprocal: reciproca }])
-    onDone()
+    if (await appendStatements([{ op: 'relation_decl', locution: loc, arity: arieta, reciprocal: reciproca }])) onDone()
   }
 
   return (
@@ -253,7 +254,7 @@ function RelazioneForm({ onDone }: { onDone: () => void }): JSX.Element {
           <button className="btn btn-quieto" onClick={onDone}>
             Annulla
           </button>
-          <button className="btn btn-primario" disabled={!valido} onClick={() => void crea()}>
+          <button className="btn btn-primario" disabled={!valido || inVolo} aria-busy={inVolo} onClick={() => esegui(crea)}>
             Crea la relazione
           </button>
         </>
@@ -261,8 +262,9 @@ function RelazioneForm({ onDone }: { onDone: () => void }): JSX.Element {
     >
       <div className="modulo">
         <div className="objed-field">
-          <label>Locuzione</label>
+          <label htmlFor="rel-locuzione">Locuzione</label>
           <input
+            id="rel-locuzione"
             autoFocus
             value={locuzione}
             aria-invalid={locuzione.trim().length > 0 && !libero}
@@ -279,15 +281,19 @@ function RelazioneForm({ onDone }: { onDone: () => void }): JSX.Element {
         </div>
 
         <div className="objed-field">
-          <label>Arietà</label>
-          <div className="objed-seg">
-            <button className={arieta === 'uno-a-uno' ? 'on' : ''} onClick={() => setArieta('uno-a-uno')}>
+          <span className="etichetta-gruppo" id="rel-arieta">
+            Arietà
+          </span>
+          <div className="objed-seg" role="radiogroup" aria-labelledby="rel-arieta">
+            <button role="radio" aria-checked={arieta === 'uno-a-uno'} className={arieta === 'uno-a-uno' ? 'on' : ''} onClick={() => setArieta('uno-a-uno')}>
               uno a uno
             </button>
-            <button className={arieta === 'uno-a-molti' ? 'on' : ''} onClick={() => setArieta('uno-a-molti')}>
+            <button role="radio" aria-checked={arieta === 'uno-a-molti'} className={arieta === 'uno-a-molti' ? 'on' : ''} onClick={() => setArieta('uno-a-molti')}>
               uno a molti
             </button>
             <button
+              role="radio"
+              aria-checked={arieta === 'molti-a-molti'}
               className={arieta === 'molti-a-molti' ? 'on' : ''}
               onClick={() => setArieta('molti-a-molti')}
             >

@@ -91,7 +91,15 @@ export default function App(): JSX.Element {
         else avvisa('Il motore non si è caricato: ' + (event.data.engineError ?? '?'), { tipo: 'errore', durata: 10000 })
       }
     })
-    window.favella.sidecarStatus().then(setSidecarStatus)
+    window.favella.sidecarStatus().then((stato) => {
+      setSidecarStatus(stato)
+      // Un motore che non è partito prima che la finestra ci fosse: il perché si legge qui.
+      if (stato === 'crashed') {
+        void window.favella.sidecarDetail().then((d) => {
+          if (d) avvisa('Il motore FAVELLA non è partito: ' + d, { tipo: 'errore', durata: 20000 })
+        })
+      }
+    })
     void loadLexicon()
     return unsub
   }, [loadLexicon, avvisa, setSidecarStatus])
@@ -112,9 +120,20 @@ export default function App(): JSX.Element {
     return unsub
   }, [setUpdaterStatus, avvisa])
 
-  // Una sola partita nel motore: se la prende la finestra di gioco, la Prova qui si ferma.
+  // [Studio 1.5] Una storia aperta dal sistema (doppio clic su un .fav): all'avvio e,
+  // con Studio già aperto, quando il sistema la passa.
   useEffect(() => {
-    return window.favella.onGameOwner((chi) => useStudio.getState().setPartitaAltrove(chi !== QUESTA_FINESTRA))
+    void useStudio.getState().openRequestedStory()
+    return window.favella.onStoryRequested(() => void useStudio.getState().openRequestedStory())
+  }, [])
+
+  // Una sola partita nel motore: se la prende la finestra di gioco, la Prova qui si ferma.
+  // [Studio 1.5] E resta ferma anche quando quella finestra si chiude: la partita del
+  // motore è quella giocata lì, non quella che la Prova mostra. Si riparte con «Riprendi qui».
+  useEffect(() => {
+    return window.favella.onGameOwner((chi) => {
+      if (chi !== QUESTA_FINESTRA) useStudio.getState().setPartitaAltrove(true)
+    })
   }, [])
 
   // Auto-compile (Fase 2): compila la storia (il file principale coi suoi moduli, sui
@@ -158,6 +177,7 @@ export default function App(): JSX.Element {
       const tasto = e.key.toLowerCase()
       if (ctrl && tasto === 's') {
         e.preventDefault()
+        if (e.repeat) return // tenere premuto Ctrl+S non salva venti volte di fila
         if (e.shiftKey) void salvaConNome()
         else void saveAll()
         return
@@ -191,6 +211,12 @@ export default function App(): JSX.Element {
         if (sez && useStudio.getState().projectRoot) {
           e.preventDefault()
           setSezione(sez.id)
+          // Il pannello di prima è sparito col fuoco dentro: lo si porta alla sezione nuova.
+          requestAnimationFrame(() => {
+            const titolo = document.getElementById('lavoro-titolo')
+            if (titolo) titolo.focus()
+            else (document.querySelector<HTMLElement>('.editor-host textarea') ?? document.getElementById('area-principale'))?.focus()
+          })
           return
         }
         const z = useStudio.getState().zoom
@@ -217,6 +243,19 @@ export default function App(): JSX.Element {
   const esploraAperto = useStudio((s) => s.esploraAperto)
   const setEsploraAperto = useStudio((s) => s.setEsploraAperto)
   const haFile = useStudio((s) => s.openFiles.length > 0)
+  const editError = useStudio((s) => s.editError)
+  const clearEditError = useStudio((s) => s.clearEditError)
+
+  // [Studio 1.5] Il titolo della finestra dice dove si è: il file (col pallino se non è
+  // salvato) e la sezione. Con Alt+Tab, o chiedendolo al lettore di schermo, si sa subito.
+  const titoloFile = useStudio((s) => {
+    const f = s.openFiles.find((x) => x.path === s.activePath)
+    return f ? f.name + (f.content !== f.savedContent ? ' •' : '') : ''
+  })
+  useEffect(() => {
+    const nomeSezione = SEZIONI.find((d) => d.id === sezione)?.titolo ?? ''
+    document.title = [titoloFile, nomeSezione, 'Favella Studio'].filter(Boolean).join(' — ')
+  }, [titoloFile, sezione])
 
   // Leggibilità: lo zoom scelto vale per tutta l'interfaccia e si ricorda.
   useEffect(() => {
@@ -262,6 +301,14 @@ export default function App(): JSX.Element {
                     </button>
                   )}
                   <main className="editor-area" aria-label="Il testo della storia">
+                    {editError && (
+                      <div className="striscia striscia-errore" role="alert">
+                        <span>{editError}</span>
+                        <button className="btn-icona" title="Nascondi" aria-label="Nascondi il messaggio" onClick={clearEditError}>
+                          ×
+                        </button>
+                      </div>
+                    )}
                     <TabBar />
                     <div className="editor-host">
                       <Riparo livello="pannello" chiave="testo">

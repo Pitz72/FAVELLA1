@@ -74,6 +74,12 @@ virgolette in verde, i punti in ambra, i commenti (le righe che cominciano con `
 corsivo grigio. Funziona come un editor normale: #tasto("Ctrl", "F") cerca,
 #tasto("Ctrl", "H") sostituisce, #tasto("Ctrl", "Z") annulla l'ultima cosa scritta.
 
+I pannelli delle altre sezioni cambiano il testo una frase alla volta, e solo quella:
+se sulla stessa riga hai scritto due frasi, o una frase e un commento, l'altra resta
+dov'è. Con #ui[Testo accanto] il pannello segue quello che scrivi mentre lo scrivi; se
+il testo cambia proprio mentre usi un pannello, Studio non tocca niente, aggiorna il
+pannello e ti chiede di ripetere la modifica.
+
 I file aperti stanno nelle *schede* sopra il testo. Un pallino accanto al nome dice che
 quel file ha modifiche non salvate; la #ui[×] chiude la scheda (se ci sono modifiche,
 Studio chiede prima).

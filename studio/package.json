@@ -1,6 +1,6 @@
 {
   "name": "favella-studio",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Favella Studio — l’ambiente di scrittura visuale per il linguaggio FAVELLA 1",
   "author": "Simone (Pitz72)",
   "license": "MIT",
@@ -10,17 +10,17 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "dist": "electron-vite build && electron-builder",
+    "dist": "electron-vite build && electron-builder --publish never",
     "dev:web": "vite --config vite.web.config.ts",
     "ponte": "node dev-web/bridge.mjs",
     "verifica-motore": "node scripts/verifica-motore.cjs",
     "predist": "npm run verifica-motore",
     "predist:win": "npm run verifica-motore",
-    "dist:win": "electron-vite build && electron-builder --win",
+    "dist:win": "electron-vite build && electron-builder --win --publish never",
     "predist:linux": "npm run verifica-motore",
-    "dist:linux": "electron-vite build && electron-builder --linux",
+    "dist:linux": "electron-vite build && electron-builder --linux --publish never",
     "predist:mac": "npm run verifica-motore",
-    "dist:mac": "electron-vite build && electron-builder --mac"
+    "dist:mac": "electron-vite build && electron-builder --mac --publish never"
   },
   "build": {
     "appId": "it.pizzi.favellastudio",
@@ -30,7 +30,8 @@
     },
     "files": [
       "out/**/*",
-      "package.json"
+      "package.json",
+      "branding/icone/icon.png"
     ],
     "win": {
       "icon": "branding/icone/favella-studio.ico",
@@ -110,26 +111,43 @@
             "*.fav"
           ]
         }
+      ],
+      "mimeTypes": [
+        "text/x-favella"
       ]
-    }
-  },
-  "dependencies": {
-    "@monaco-editor/react": "^4.7.0",
-    "monaco-editor": "^0.50.0",
-    "reactflow": "^11.11.4",
-    "zustand": "^4.5.7"
+    },
+    "copyright": "© 2026 Simone Pizzi",
+    "fileAssociations": [
+      {
+        "ext": "fav",
+        "name": "Storia FAVELLA",
+        "description": "Storia FAVELLA",
+        "role": "Editor",
+        "mimeType": "text/x-favella"
+      }
+    ]
   },
   "devDependencies": {
+    "@monaco-editor/react": "^4.7.0",
     "@types/node": "^20.14.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
-    "electron": "^31.3.1",
-    "electron-builder": "^24.13.3",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
     "electron-vite": "^2.3.0",
+    "monaco-editor": "^0.50.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "reactflow": "^11.11.4",
     "typescript": "^5.5.4",
-    "vite": "^5.3.5"
+    "vite": "^5.3.5",
+    "zustand": "^4.5.7"
+  },
+  "homepage": "https://www.favella.eu/studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Pitz72/FAVELLA1.git",
+    "directory": "studio"
   }
 }

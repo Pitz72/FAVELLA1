@@ -78,7 +78,7 @@ export default function StateInspector(): JSX.Element {
 
         <section className="insp-section">
           <h4>
-            Inventario ({snap.inventory.length}
+            Inventario ({snap.carryUsed ?? snap.inventory.length}
             {snap.carryMax !== null ? `/${snap.carryMax}` : ''})
           </h4>
           {snap.inventory.length === 0 ? (

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useStudio } from '../store'
-import { specPosizione } from '../utils/posizione'
+import { specPosizione, luogoDetto } from '../utils/posizione'
 import { EliminaElemento, RinominaElemento, idDiNome } from './ElementoAzioni'
 import Elenco, { NonPronto, Riquadro, Vuoto } from './Elenco'
 import { IconaChiudi, IconaFumetto, IconaPersona } from './Icone'
+import DescrizioneCampo from './DescrizioneCampo'
 
 // Editor dei PERSONAGGI: chi abita la storia. Si crea un personaggio da zero (dove sta e,
 // se si vuole, com'è fatto), lo si sposta, lo si rinomina, gli si cambia la descrizione e i
@@ -28,16 +29,14 @@ export default function CharactersEditor(): JSX.Element {
   const [nuovoNome, setNuovoNome] = useState('')
   const [nuovaStanza, setNuovaStanza] = useState('')
   const [nuovaDesc, setNuovaDesc] = useState('')
-  const [descBozza, setDescBozza] = useState('')
   const [aliasNew, setAliasNew] = useState('')
 
   const personaggi = outline?.objects.filter((o) => o.kind === 'personaggio') ?? []
   const sel = personaggi.find((o) => o.id === selId) ?? null
 
   useEffect(() => {
-    setDescBozza(sel?.description ?? '')
     setAliasNew('')
-  }, [selId, sel?.description])
+  }, [selId])
 
   useEffect(() => {
     if (selezione?.tipo === 'personaggio') setSelId(selezione.id)
@@ -94,11 +93,6 @@ export default function CharactersEditor(): JSX.Element {
     else await spostaInCoda(vecchia, spec)
   }
 
-  const salvaDescrizione = async (): Promise<void> => {
-    if (!sel) return
-    await applyStatement({ op: 'description', name: sel.name, text: descBozza }, sel.descSpan)
-  }
-
   const aggiungiAlias = async (): Promise<void> => {
     if (!sel) return
     const a = aliasNew.trim()
@@ -118,7 +112,7 @@ export default function CharactersEditor(): JSX.Element {
           nome: o.name,
           icona: <IconaPersona />,
           nota: o.location ? undefined : 'senza posto',
-          titolo: o.location ? `Sta ${o.location.prep ?? 'in'} ${o.location.name}` : 'Non sta da nessuna parte'
+          titolo: o.location ? `Sta ${luogoDetto(o.location)}` : 'Non sta da nessuna parte'
         }))}
         selezionato={selId}
         onScegli={setSelId}
@@ -205,38 +199,20 @@ export default function CharactersEditor(): JSX.Element {
                   ))}
                 </select>
               </label>
-              {sel.location && !inStanza && <p className="aiuto">Ora sta in «{sel.location.name}»: lo sposti dal pannello Oggetti.</p>}
-            </Riquadro>
-
-            <Riquadro titolo="Descrizione" aiuto={sel.descConditional ? undefined : 'Quello che il giocatore legge quando lo guarda.'}>
-              {sel.descConditional ? (
-                <p className="nota-riquadro">Questa descrizione cambia (con «se…»): si modifica nel testo.</p>
-              ) : (
-                <>
-                  <label className="visivamente-nascosto" htmlFor="descrizione-personaggio">
-                    Descrizione di {sel.name}
-                  </label>
-                  <textarea
-                    id="descrizione-personaggio"
-                    className="campo-prosa"
-                    rows={4}
-                    placeholder="Che cosa vede il giocatore guardandolo…"
-                    value={descBozza}
-                    onChange={(e) => setDescBozza(e.target.value)}
-                  />
-                  <div className="riga-azioni">
-                    {descBozza !== sel.description && (
-                      <button className="btn btn-quieto" onClick={() => setDescBozza(sel.description ?? '')}>
-                        Lascia com’era
-                      </button>
-                    )}
-                    <button className="btn btn-primario" disabled={descBozza === sel.description} onClick={() => void salvaDescrizione()}>
-                      Scrivi la descrizione
-                    </button>
-                  </div>
-                </>
+              {sel.location && !inStanza && (
+                <p className="aiuto">Ora sta {luogoDetto(sel.location)}: scegli una stanza qui sopra per spostarlo.</p>
               )}
             </Riquadro>
+
+            <DescrizioneCampo
+              nome={sel.name}
+              testo={sel.description}
+              span={sel.descSpan}
+              varianti={sel.descVariants}
+              altre={sel.descExtra}
+              aiuto="Quello che il giocatore legge quando lo guarda."
+              esempio="Che cosa vede il giocatore guardandolo…"
+            />
 
             <Riquadro titolo="Dialogo">
               <p className="nota-riquadro">

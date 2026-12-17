@@ -11,6 +11,24 @@ import { modificaMinima } from '../utils/modifiche'
 
 const MARKER_OWNER = 'favella'
 
+/** Chi ha chiesto al sistema meno animazioni: niente cursore che sfuma, niente scorrimento morbido. */
+const MOTO_RIDOTTO = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+const FOCALIZZABILI =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Porta il fuoco al controllo dopo (o prima) dell'editor, nell'ordine della pagina. */
+function esciDalTesto(nodoEditor: HTMLElement | null, indietro: boolean): void {
+  if (!nodoEditor) return
+  const tutti = Array.from(document.querySelectorAll<HTMLElement>(FOCALIZZABILI)).filter(
+    (x) => x.offsetParent !== null && !nodoEditor.contains(x)
+  )
+  const dopo = tutti.filter((x) => nodoEditor.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING)
+  const prima = tutti.filter((x) => nodoEditor.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_PRECEDING)
+  const bersaglio = indietro ? (prima[prima.length - 1] ?? dopo[dopo.length - 1]) : (dopo[0] ?? prima[0])
+  bersaglio?.focus()
+}
+
 export default function EditorPane(): JSX.Element {
   const openFiles = useStudio((s) => s.openFiles)
   const activePath = useStudio((s) => s.activePath)
@@ -28,6 +46,8 @@ export default function EditorPane(): JSX.Element {
   // Una modifica già in sospeso quando l'editor compare è già dentro il testo con cui parte:
   // si applicano solo quelle che arrivano dopo.
   const editApplicatoRef = useRef<number>(useStudio.getState().pendingEdit?.nonce ?? 0)
+  // L'ultimo salto a riga eseguito (per non ripeterlo e per farlo anche al montaggio).
+  const revealApplicatoRef = useRef<number>(0)
 
   const active = openFiles.find((f) => f.path === activePath)
 
@@ -68,6 +88,32 @@ export default function EditorPane(): JSX.Element {
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyB, () => {
       void compileActive()
     })
+    // [Studio 1.5] Uscire dal testo con la tastiera: Esc e poi Tab (o Maiusc+Tab) porta il
+    // fuoco al controllo successivo (precedente) fuori dall'editor. Tab da solo resta il
+    // rientro del testo; Ctrl+M cambia il comportamento di Tab per sempre.
+    let escAlle = 0
+    editor.onKeyDown((e) => {
+      if (e.keyCode === monaco.KeyCode.Escape) {
+        escAlle = Date.now()
+        return
+      }
+      if (e.keyCode === monaco.KeyCode.Tab && Date.now() - escAlle < 3000) {
+        e.preventDefault()
+        e.stopPropagation()
+        escAlle = 0
+        esciDalTesto(editor.getDomNode(), e.shiftKey)
+      }
+    })
+    mettiMarker()
+    // Un salto a una riga chiesto mentre l'editor si stava aprendo (dai Problemi, da un
+    // pannello: «Nel testo»): lo si fa adesso. Prima andava perso.
+    const r = useStudio.getState().reveal
+    if (r && stessoPercorso(r.path, useStudio.getState().activePath) && r.nonce !== revealApplicatoRef.current) {
+      revealApplicatoRef.current = r.nonce
+      editor.revealLineInCenter(r.line)
+      editor.setPosition({ lineNumber: r.line, column: r.col })
+      editor.focus()
+    }
   }
 
   // Marker Monaco: traduce le diagnostiche del file attivo in setModelMarkers.
@@ -75,17 +121,28 @@ export default function EditorPane(): JSX.Element {
   // identità a ogni battitura (lo store ricrea openFiles), e ri-eseguire questo
   // effetto a ogni tasto è inutile.
   useEffect(() => {
+    mettiMarker()
+  }, [problems, activePath])
+
+  // [Studio 1.5] I segni dei problemi sul testo. Si mettono anche quando l'editor si
+  // (ri)monta: tornando alla Storia da un pannello sparivano fino al tasto seguente. Una
+  // diagnostica arrivata per un testo più lungo (righe tolte mentre si compilava) si
+  // salta: Monaco, con una riga che non c'è, faceva cadere tutto il pannello.
+  function mettiMarker(): void {
     const editor = editorRef.current
     const monaco = monacoRef.current
-    if (!editor || !monaco || !activePath) return
+    const st = useStudio.getState()
+    const percorso = st.activePath
+    if (!editor || !monaco || !percorso) return
     const model = editor.getModel()
     if (!model) return
+    const righe = model.getLineCount()
 
-    const markers: MonacoEditor.IMarkerData[] = problems
-      .filter((d) => stessoPercorso(d.file, activePath) && d.line)
+    const markers: MonacoEditor.IMarkerData[] = st.problems
+      .filter((d) => stessoPercorso(d.file, percorso) && d.line && (d.line as number) <= righe)
       .map((d) => {
         const line = d.line as number
-        const col = d.col ?? 1
+        const col = Math.min(Math.max(d.col ?? 1, 1), model.getLineMaxColumn(line))
         return {
           severity:
             d.severity === 'error'
@@ -102,7 +159,7 @@ export default function EditorPane(): JSX.Element {
         }
       })
     monaco.editor.setModelMarkers(model, MARKER_OWNER, markers)
-  }, [problems, activePath])
+  }
 
   // Salto a riga richiesto dal pannello Problemi. CRITICO: dipende SOLO da
   // `reveal` (che cambia identità a ogni nuova richiesta, via nonce) e da
@@ -114,6 +171,12 @@ export default function EditorPane(): JSX.Element {
     const editor = editorRef.current
     if (!reveal || !activePath || !editor) return
     if (!stessoPercorso(reveal.path, activePath)) return
+    if (reveal.nonce === revealApplicatoRef.current) return
+    // [Studio 1.5] Cambiando file l'editor si rimonta: qui c'è ancora quello di prima, già
+    // chiuso (senza testo). Il salto lo farà il montaggio del nuovo (handleMount); prima
+    // lo si segnava come fatto e andava perso.
+    if (!editor.getModel()) return
+    revealApplicatoRef.current = reveal.nonce
     editor.revealLineInCenter(reveal.line)
     editor.setPosition({ lineNumber: reveal.line, column: reveal.col })
     editor.focus()
@@ -174,21 +237,23 @@ export default function EditorPane(): JSX.Element {
       beforeMount={handleBeforeMount}
       onMount={handleMount}
       onChange={(v) => updateContent(active.path, v ?? '')}
+      loading="Carico il testo…"
       options={{
         fontSize: 15,
         lineHeight: 26,
         accessibilitySupport: 'auto',
-        ariaLabel: `Il testo di ${active.name}`,
+        ariaLabel: `Il testo di ${active.name}. Tab rientra il testo: per uscire premi Esc e poi Tab, oppure Ctrl+M. F8 va al problema successivo.`,
         fontFamily: "'Source Code Pro', 'Cascadia Code', Consolas, monospace",
         minimap: { enabled: false },
         padding: { top: 14, bottom: 14 },
         renderLineHighlight: 'line',
-        cursorBlinking: 'smooth',
+        cursorBlinking: MOTO_RIDOTTO ? 'solid' : 'smooth',
+        cursorWidth: 3,
         lineNumbers: 'on',
         renderWhitespace: 'selection',
         tabSize: 2,
         wordWrap: 'on',
-        smoothScrolling: true,
+        smoothScrolling: !MOTO_RIDOTTO,
         automaticLayout: true
       }}
     />

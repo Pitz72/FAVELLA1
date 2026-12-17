@@ -30,6 +30,7 @@ export default function WordsEditor(): JSX.Element {
   const [sinParola, setSinParola] = useState('')
   const [sinBersaglio, setSinBersaglio] = useState('')
   const [sinVoluto, setSinVoluto] = useState(false)
+  const [libero, setLibero] = useState('')
 
   if (!isFav) return <NonPronto cosa="le parole e i comandi" stato="nessun-file" />
   if (!words) return <NonPronto cosa="le parole e i comandi" stato={loading ? 'carico' : 'vuoto'} onRiprova={() => void loadWords()} />
@@ -53,6 +54,13 @@ export default function WordsEditor(): JSX.Element {
     await applyStatement({ op: 'synonym', word, target, voluto: sinVoluto })
     setSinVoluto(false)
   }
+  const aggiungiLibero = async (): Promise<void> => {
+    const word = libero.trim().toLowerCase()
+    if (!word) return
+    setLibero('')
+    await applyStatement({ op: 'free_verb', word })
+  }
+  const liberi = words.freeVerbs ?? []
   const cambiaVoluto = async (i: number): Promise<void> => {
     const s = words.synonyms[i]
     await applyStatement({ op: 'synonym', word: s.word, target: s.target, voluto: !s.voluto }, s.span ?? undefined)
@@ -175,6 +183,42 @@ export default function WordsEditor(): JSX.Element {
           </label>
           <button className="btn btn-accento" disabled={!sinParola.trim() || !sinBersaglio.trim()} onClick={() => void aggiungiSinonimo()}>
             Aggiungi il sinonimo
+          </button>
+        </div>
+      </section>
+      <section className="words-sez">
+        <h2>
+          Comandi che non fanno passare il tempo<span className="elenco-conto">{liberi.length}</span>
+        </h2>
+        <p className="aiuto">
+          Guardare, esaminare, ascoltare: azioni che non cambiano il mondo. Se le metti qui non consumano un turno, quindi non fanno scattare eventi
+          né demoni. Valgono anche i loro sinonimi; un verbo che cambia il mondo non si può mettere.
+        </p>
+        {liberi.length === 0 && <p className="nota-riquadro">nessuno: ogni comando fa passare un turno</p>}
+        <ul className="words-lista">
+          {liberi.map((v, i) => (
+            <li key={v.word + i} className="words-riga">
+              <span className="words-parola">{v.word}</span>
+              <span className="spazio" />
+              {v.span && (
+                <button className="btn-icona" aria-label={`Togli ${v.word} da questo elenco`} title="Togli" onClick={() => void deleteStatement(v.span!, `«${v.word}» fa di nuovo passare il tempo`)}>
+                  <IconaChiudi />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+        <div className="words-nuovo">
+          <input
+            type="text"
+            aria-label="Un comando che non fa passare il tempo"
+            placeholder="es. esamina"
+            value={libero}
+            onChange={(e) => setLibero(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void aggiungiLibero()}
+          />
+          <button className="btn btn-accento" disabled={!libero.trim()} onClick={() => void aggiungiLibero()}>
+            Aggiungi
           </button>
         </div>
       </section>

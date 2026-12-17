@@ -2,9 +2,35 @@
 // divisa: il file principale include gli altri con «Includi "nome.fav".». Qui si
 // capisce, dai testi, quali file fanno parte della stessa storia.
 
-/** Chiave di confronto fra percorsi (Windows: maiuscole e barre indifferenti). */
+/**
+ * Chiave di confronto fra percorsi (Windows: maiuscole e barre indifferenti).
+ * [Studio 1.5] Risolve anche «.» e «..»: il motore scrive i percorsi dei file inclusi
+ * come li trova nell'«Includi» («…\\capitoli\\../comuni/oggetti.fav»), e prima lo stesso
+ * file sembrava un altro (un secondo buffer, modifiche sul testo sbagliato).
+ */
 export function chiave(percorso: string): string {
-  return percorso.toLowerCase().replace(/\\/g, '/')
+  return normalizza(percorso).toLowerCase().replace(/\\/g, '/')
+}
+
+/**
+ * Lo stesso percorso senza «.», «..» e barre doppie, con le barre di chi lo scrive
+ * (rovesciate se ce n'è una). Tiene la radice: «C:», «/» o «\\\\server» (UNC).
+ */
+export function normalizza(percorso: string): string {
+  const sep = percorso.includes('\\') ? '\\' : '/'
+  const unc = /^[\\/]{2}[^\\/]/.test(percorso)
+  const assoluto = !unc && /^[\\/]/.test(percorso)
+  const pezzi: string[] = []
+  for (const x of percorso.split(/[\\/]+/)) {
+    if (x === '' || x === '.') continue
+    if (x === '..') {
+      // Mai sopra la radice (l'unità, o «server\\condivisione» di un UNC).
+      if (pezzi.length > (unc ? 2 : /^[a-z]:$/i.test(pezzi[0] ?? '') ? 1 : 0)) pezzi.pop()
+      continue
+    }
+    pezzi.push(x)
+  }
+  return (unc ? sep + sep : assoluto ? sep : '') + pezzi.join(sep)
 }
 
 export function stessoFile(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -25,26 +51,17 @@ function separatore(percorso: string): string {
   return percorso.includes('\\') ? '\\' : '/'
 }
 
-/** Unisce una cartella e un percorso relativo, risolvendo «.» e «..». */
+/** Unisce una cartella e un percorso relativo, risolvendo «.» e «..» (anche UNC). */
 export function unisci(cartella: string, relativo: string): string {
   const sep = separatore(cartella)
-  const radiceUnix = cartella.startsWith('/')
-  const pezzi = cartella.split(/[\\/]/).filter((p, i) => p !== '' || i === 0)
-  for (const p of relativo.split(/[\\/]/)) {
-    if (p === '' || p === '.') continue
-    if (p === '..') {
-      if (pezzi.length > 1) pezzi.pop()
-    } else pezzi.push(p)
-  }
-  const unito = pezzi.join(sep)
-  return radiceUnix && !unito.startsWith('/') ? '/' + unito : unito
+  return normalizza(cartella + sep + relativo.replace(/[\\/]/g, sep))
 }
 
 /** Il percorso di `verso` visto da `daCartella`, con le barre dritte («../altro/x.fav»). */
 export function relativo(daCartella: string, verso: string): string {
   const da = chiave(daCartella).split('/').filter(Boolean)
   const a = chiave(verso).split('/').filter(Boolean)
-  const nomiA = verso.split(/[\\/]/).filter(Boolean)
+  const nomiA = normalizza(verso).split(/[\\/]/).filter(Boolean)
   let i = 0
   while (i < da.length && i < a.length - 1 && da[i] === a[i]) i++
   const su = da.slice(i).map(() => '..')
@@ -65,7 +82,8 @@ export function estraiInclusioni(contenuto: string, percorso: string): string[] 
     if (!dentro) {
       if (!RE_INCLUDI_LIBRERIA.test(riga)) {
         const m = RE_INCLUDI.exec(riga)
-        if (m) out.push(unisci(base, m[1].replace(/\\(.)/g, '$1')))
+        // Il motore prende il percorso così com'è: «moduli\\stanze.fav» è una cartella.
+        if (m) out.push(unisci(base, m[1]))
       }
     }
     dentro = aggiornaStringa(riga, dentro)
@@ -91,7 +109,7 @@ export function righeInclusioni(contenuto: string): { riga: number; percorso: st
   contenuto.split('\n').forEach((testo, i) => {
     if (RE_INCLUDI_LIBRERIA.test(testo)) return
     const m = RE_INCLUDI.exec(testo)
-    if (m) out.push({ riga: i + 1, percorso: m[1].replace(/\\(.)/g, '$1') })
+    if (m) out.push({ riga: i + 1, percorso: m[1] })
   })
   return out
 }

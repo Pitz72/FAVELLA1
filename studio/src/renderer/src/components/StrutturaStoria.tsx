@@ -85,10 +85,22 @@ export default function StrutturaStoria(): JSX.Element | null {
   const info = useStudio((s) => JSON.stringify(infoStoria(s)?.membri ?? []))
   const activePath = useStudio((s) => s.activePath)
   const openFile = useStudio((s) => s.openFile)
-  const includiFile = useStudio((s) => s.includiFile)
-  const togliInclusione = useStudio((s) => s.togliInclusione)
+  const includiFileStore = useStudio((s) => s.includiFile)
+  const togliInclusioneStore = useStudio((s) => s.togliInclusione)
+  // Qui non c'è una striscia d'errore: un insuccesso si dice con un avviso.
+  const conAvviso = async (azione: Promise<boolean>): Promise<void> => {
+    if (await azione) return
+    const st = useStudio.getState()
+    if (st.editError) {
+      st.avvisa(st.editError, { tipo: 'errore' })
+      st.clearEditError()
+    }
+  }
+  const includiFile = (p: string): Promise<void> => conAvviso(includiFileStore(p))
+  const togliInclusione = (p: string): Promise<void> => conAvviso(togliInclusioneStore(p))
   const [nuovo, setNuovo] = useState(false)
   const [guida, setGuida] = useState(false)
+  const [daIncludere, setDaIncludere] = useState('')
   const membri = useMemo(() => JSON.parse(info) as string[], [info])
   const file = useMemo(() => fileFav(tree), [tree])
 
@@ -116,6 +128,7 @@ export default function StrutturaStoria(): JSX.Element | null {
           <li key={m} className={'struttura-voce' + (stessoFile(m, activePath) ? ' attivo' : '')}>
             <button
               className="struttura-file"
+              aria-current={stessoFile(m, activePath) ? 'true' : undefined}
               title={m}
               onClick={() => {
                 const nodo = file.find((f) => stessoFile(f.path, m))
@@ -145,19 +158,31 @@ export default function StrutturaStoria(): JSX.Element | null {
           <IconaPiu size={14} /> Nuovo file
         </button>
         {fuori.length > 0 && (
-          <select
-            value=""
-            onChange={(e) => e.target.value && void includiFile(e.target.value)}
-            aria-label="Includi un file esistente"
-            title="Aggiunge alla storia un file che c'è già nella cartella"
-          >
-            <option value="">Includi un file…</option>
-            {fuori.map((f) => (
-              <option key={f.path} value={f.path}>
-                {f.name}
-              </option>
-            ))}
-          </select>
+          <>
+            <select
+              value={daIncludere}
+              onChange={(e) => setDaIncludere(e.target.value)}
+              aria-label="Un file esistente da includere"
+              title="Un file che c'è già nella cartella"
+            >
+              <option value="">un file da includere…</option>
+              {fuori.map((f) => (
+                <option key={f.path} value={f.path}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+            <button
+              className="btn btn-quieto btn-piccolo"
+              disabled={!daIncludere}
+              onClick={() => {
+                void includiFile(daIncludere)
+                setDaIncludere('')
+              }}
+            >
+              Includi
+            </button>
+          </>
         )}
       </div>
 

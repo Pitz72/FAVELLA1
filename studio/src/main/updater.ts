@@ -1,5 +1,5 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
-import { createWriteStream, chmodSync, existsSync, renameSync, unlinkSync } from 'fs'
+import { app, net, BrowserWindow, ipcMain, shell } from 'electron'
+import { createReadStream, createWriteStream, chmodSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'fs'
 import { createHash } from 'crypto'
 import { dirname, join, basename } from 'path'
 import { spawn } from 'child_process'
@@ -104,17 +104,20 @@ export async function controllaAggiornamenti(manuale = false): Promise<void> {
   try {
     const controllo = new AbortController()
     const timer = setTimeout(() => controllo.abort(), 12000)
-    let risposta: Response
+    let dati: ReleaseGitHub[]
     try {
-      risposta = await fetch(RELEASES_API, {
+      // [Studio 1.5] La rete di Electron (net.fetch) usa il proxy e i certificati del
+      // sistema, come il browser; il fetch di Node no (sulle reti con un proxy falliva).
+      const risposta = await net.fetch(RELEASES_API, {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'FavellaStudio' },
         signal: controllo.signal
       })
+      if (!risposta.ok) throw new Error(`GitHub ha risposto ${risposta.status}.`)
+      dati = (await risposta.json()) as ReleaseGitHub[]
     } finally {
-      clearTimeout(timer)
+      clearTimeout(timer) // vale anche per la lettura della risposta, non solo per le intestazioni
     }
-    if (!risposta.ok) throw new Error(`GitHub ha risposto ${risposta.status}.`)
-    const release = ((await risposta.json()) as ReleaseGitHub[]).filter(
+    const release = dati.filter(
       (r) => /^studio-v\d/i.test(r.tag_name ?? '') && !r.draft && !r.prerelease
     )
     const attuale = app.getVersion()
@@ -131,6 +134,8 @@ export async function controllaAggiornamenti(manuale = false): Promise<void> {
     }
     const { asset, installabile } = allegatoPerQuestoSistema(ultima.assets ?? [])
     const sha256 = sha256DaDigest(asset?.digest)
+    // Una versione diversa da quella già scaricata: il file di prima non vale più.
+    if (bersaglio?.version !== nuova) scaricato = null
     bersaglio = { version: nuova, releaseNotes: ultima.body ?? '', releaseUrl: ultima.html_url, asset, sha256 }
     emetti({
       type: 'available',
@@ -145,24 +150,46 @@ export async function controllaAggiornamenti(manuale = false): Promise<void> {
       canAutoInstall: installabile && !!sha256
     })
   } catch (err) {
-    const messaggio =
-      err instanceof Error && err.name === 'AbortError'
-        ? 'GitHub non ha risposto in tempo.'
-        : err instanceof Error
-          ? err.message
-          : String(err)
+    const messaggio = messaggioDiRete(err)
     // Un controllo automatico fallito (rete assente) non disturba: si torna a riposo.
     if (manuale) emetti({ type: 'error', message: messaggio, manual: true })
     else emetti({ type: 'idle' })
   }
 }
 
-/** Dove scaricare: accanto all'AppImage (per poterla sostituire) o nella cartella temporanea. */
+/** Un errore di rete in parole semplici (non «fetch failed»). */
+function messaggioDiRete(err: unknown): string {
+  if (err instanceof Error && err.name === 'AbortError') return 'GitHub non ha risposto in tempo.'
+  const testo = err instanceof Error ? err.message : String(err)
+  if (/fetch failed|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ENOTFOUND|ECONNREFUSED|ERR_CONNECTION/i.test(testo)) {
+    return 'Non riesco a collegarmi a GitHub: controlla la connessione a internet e riprova.'
+  }
+  return testo
+}
+
+/**
+ * Dove scaricare: accanto all'AppImage (per poterla sostituire) o in una cartella dei
+ * dati di Studio. [Studio 1.5] Non più nella cartella temporanea comune, dove il nome del
+ * file era prevedibile e chiunque poteva sostituirlo prima dell'installazione.
+ */
 function percorsoDownload(asset: AssetGitHub): string {
   if (process.platform === 'linux' && process.env.APPIMAGE) {
     return join(dirname(process.env.APPIMAGE), `.${basename(asset.name)}.scaricamento`)
   }
-  return join(app.getPath('temp'), basename(asset.name))
+  const cartella = join(app.getPath('userData'), 'aggiornamenti')
+  mkdirSync(cartella, { recursive: true })
+  return join(cartella, basename(asset.name))
+}
+
+/** L'impronta SHA-256 di un file sul disco. */
+function improntaDi(file: string): Promise<string> {
+  return new Promise((ok, ko) => {
+    const h = createHash('sha256')
+    createReadStream(file)
+      .on('data', (d) => h.update(d))
+      .on('error', ko)
+      .on('end', () => ok(h.digest('hex')))
+  })
 }
 
 function togli(percorso: string): void {
@@ -186,7 +213,7 @@ export async function scaricaAggiornamento(): Promise<void> {
   const destinazione = percorsoDownload(asset)
   togli(destinazione)
   try {
-    const risposta = await fetch(asset.browser_download_url, {
+    const risposta = await net.fetch(asset.browser_download_url, {
       headers: { 'User-Agent': 'FavellaStudio' },
       redirect: 'follow'
     })
@@ -230,32 +257,73 @@ export async function scaricaAggiornamento(): Promise<void> {
     emetti({ type: 'ready', version: b.version, installerPath: destinazione, canAutoInstall: true })
   } catch (err) {
     togli(destinazione)
-    emetti({ type: 'error', message: err instanceof Error ? err.message : String(err), manual: true })
+    emetti({ type: 'error', message: messaggioDiRete(err), manual: true })
   } finally {
     scaricando = false
   }
 }
 
-/** Avvia l'installazione e chiude Studio. Il renderer l'ha chiamata DOPO aver salvato. */
-export function installaAggiornamento(): { ok: boolean; message?: string } {
+/** Lancia un programma staccato da Studio; null se è partito, altrimenti l'errore. */
+function lancia(file: string): Promise<Error | null> {
+  return new Promise((fatto) => {
+    try {
+      const figlio = spawn(file, [], { detached: true, stdio: 'ignore' })
+      figlio.once('error', (e) => fatto(e))
+      figlio.once('spawn', () => {
+        figlio.unref()
+        fatto(null)
+      })
+    } catch (e) {
+      fatto(e instanceof Error ? e : new Error(String(e)))
+    }
+  })
+}
+
+/**
+ * Avvia l'installazione e chiude Studio. Il renderer l'ha chiamata DOPO aver salvato.
+ * [Studio 1.5] Prima di lanciarlo si ricontrolla l'impronta del file (fra lo scaricamento
+ * e il clic può essere passato del tempo); Studio si chiude solo se l'installer è
+ * partito davvero: prima, un installer bloccato (antivirus, criteri della scuola)
+ * chiudeva Studio senza installare niente.
+ */
+export async function installaAggiornamento(): Promise<{ ok: boolean; message?: string }> {
   const file = scaricato
-  if (!file || !existsSync(file)) {
+  const pagina = (): void => {
     if (bersaglio?.releaseUrl) void shell.openExternal(bersaglio.releaseUrl)
+  }
+  if (!file || !existsSync(file)) {
+    pagina()
     return { ok: false, message: 'Il file dell’aggiornamento non c’è più: ho aperto la pagina della versione nuova.' }
   }
   try {
-    if (process.platform === 'win32') {
-      spawn(file, [], { detached: true, stdio: 'ignore' }).unref()
-    } else if (process.platform === 'linux' && process.env.APPIMAGE) {
-      // rename sostituisce il file anche se l'AppImage in uso è ancora aperta.
-      renameSync(file, process.env.APPIMAGE)
-      spawn(process.env.APPIMAGE, [], { detached: true, stdio: 'ignore' }).unref()
-    } else {
-      if (bersaglio?.releaseUrl) void shell.openExternal(bersaglio.releaseUrl)
-      return { ok: false, message: 'Su questo sistema l’aggiornamento si installa a mano: ho aperto la pagina.' }
+    if (bersaglio?.sha256 && (await improntaDi(file)) !== bersaglio.sha256) {
+      togli(file)
+      scaricato = null
+      return { ok: false, message: 'Il file scaricato è cambiato dopo il controllo: non lo installo. Riscaricalo.' }
     }
   } catch (err) {
-    return { ok: false, message: 'Non riesco ad avviare l’aggiornamento: ' + (err instanceof Error ? err.message : String(err)) }
+    return { ok: false, message: 'Non riesco a ricontrollare il file scaricato: ' + (err instanceof Error ? err.message : String(err)) }
+  }
+  if (process.platform === 'win32') {
+    const errore = await lancia(file)
+    if (errore) {
+      pagina()
+      return { ok: false, message: 'Non riesco ad avviare l’installer (forse lo blocca l’antivirus): ho aperto la pagina della versione nuova.' }
+    }
+  } else if (process.platform === 'linux' && process.env.APPIMAGE) {
+    try {
+      // rename sostituisce il file anche se l'AppImage in uso è ancora aperta.
+      renameSync(file, process.env.APPIMAGE)
+    } catch {
+      pagina()
+      return { ok: false, message: 'Non posso scrivere accanto a Favella Studio: scarica la versione nuova dalla pagina che ho aperto.' }
+    }
+    app.releaseSingleInstanceLock()
+    const errore = await lancia(process.env.APPIMAGE)
+    if (errore) return { ok: false, message: 'La versione nuova è al suo posto: riapri Favella Studio.' }
+  } else {
+    pagina()
+    return { ok: false, message: 'Su questo sistema l’aggiornamento si installa a mano: ho aperto la pagina.' }
   }
   chiudiApp?.()
   return { ok: true }

@@ -140,7 +140,7 @@ function UscitaRiga({ stanza, uscita, rooms, direzioni }: {
           aria-label="Stanza dall'altra parte"
         >
           {rooms
-            .filter((r) => r.id !== stanza.id)
+            .filter((r) => r.id !== stanza.id || uscita.to === stanza.id)
             .map((r) => (
               <option key={r.id} value={r.id}>
                 {r.name}
@@ -222,7 +222,9 @@ export default function UsciteStanza({ stanzaId }: { stanzaId: string }): JSX.El
     <div className="uscite">
       {stanza.exits.length === 0 && <p className="nota-riquadro">Nessuna uscita: aggiungine una qui sotto.</p>}
       {stanza.exits.map((e, i) => (
-        <UscitaRiga key={e.direction + '>' + e.to + i} stanza={stanza} uscita={e} rooms={rooms} direzioni={direzioni} />
+        // Chiave per posizione: cambiando direzione o stanza la riga resta la stessa, e il
+        // fuoco resta sul menu appena usato.
+        <UscitaRiga key={i} stanza={stanza} uscita={e} rooms={rooms} direzioni={direzioni} />
       ))}
       {altre.length > 0 ? (
         <div className="uscita-riga uscita-nuova">

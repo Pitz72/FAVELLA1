@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { rimettiIlFuoco, scorriAlTurno, scorriConITasti } from './utils/gioco'
 import { useStudio } from './store'
 import MapView from './components/MapView'
 import PulsantiGioco from './components/PulsantiGioco'
@@ -88,15 +89,21 @@ export default function GameWindow(): JSX.Element {
     return () => window.removeEventListener('keydown', onKey)
   }, [setZoom])
 
-  // Auto-scroll del blocco Storia all'ultima riga.
+  // Il racconto scorre all'inizio del turno nuovo (vedi scorriAlTurno).
   useEffect(() => {
-    const el = storiaRef.current
-    if (el) el.scrollTop = el.scrollHeight
+    if (!busy) scorriAlTurno(storiaRef.current)
   }, [lines, busy])
 
+  // [Studio 1.5] Il fuoco non si perde (vedi rimettiIlFuoco).
   useEffect(() => {
-    if (running && !busy && !state?.inDialogue) inputRef.current?.focus()
-  }, [running, busy, state?.inDialogue])
+    if (busy) return
+    rimettiIlFuoco(document.body, ['.gw-option', '.gw-replay', '#comando-finestra'])
+  }, [busy, state?.turn, state?.inDialogue, state?.gameOver])
+
+  // Il titolo della finestra dice dove si è: si distingue da Studio anche con Alt+Tab.
+  useEffect(() => {
+    document.title = `${state?.room ?? 'Prova della storia'} — Favella · Gioco`
+  }, [state?.room])
 
   // La notifica (salvato/caricato) sparisce dopo qualche secondo.
   useEffect(() => {
@@ -150,7 +157,7 @@ export default function GameWindow(): JSX.Element {
               </button>
             </div>
           )}
-          <div className="gw-storia racconto racconto-libro" ref={storiaRef} role="log" aria-live="polite" aria-label="Il racconto">
+          <div className="gw-storia racconto racconto-libro" ref={storiaRef} role="log" aria-live="polite" aria-label="Il racconto" tabIndex={0}>
             {error && (
               <p className="racconto-errore" role="alert">
                 {error}
@@ -168,7 +175,7 @@ export default function GameWindow(): JSX.Element {
           </div>
 
           <div className="gw-parser">
-            {running && !gameOver && !altrove && !inDialogue && buttons && buttons.modo !== 'testo' && (
+            {(running || gameOver) && !altrove && !inDialogue && buttons && buttons.modo !== 'testo' && (
               <div className="gw-buttons">
                 <PulsantiGioco p={buttons} onComando={(c) => void sendCommand(c)} disabilitato={busy} />
               </div>
@@ -179,8 +186,8 @@ export default function GameWindow(): JSX.Element {
                   <button
                     key={opt.index}
                     className="gw-option"
-                    disabled={busy}
-                    onClick={() => void sendCommand(String(opt.index))}
+                    aria-disabled={busy}
+                    onClick={() => !busy && void sendCommand(String(opt.index))}
                   >
                     <span className="gw-option-num">{opt.index}</span>
                     {opt.text}
@@ -189,7 +196,7 @@ export default function GameWindow(): JSX.Element {
               </div>
             )}
             <div className="gw-inputrow">
-              {running && !gameOver && !altrove ? (
+              {(running || gameOver) && !altrove && (
                 <>
                   <label className="visivamente-nascosto" htmlFor="comando-finestra">
                     Il tuo comando
@@ -202,17 +209,20 @@ export default function GameWindow(): JSX.Element {
                     className="gw-input"
                     value={input}
                     placeholder={inDialogue ? 'Scegli un’opzione o scrivi…' : 'Cosa vuoi fare?'}
-                    disabled={busy}
+                    readOnly={busy}
+                    aria-busy={busy}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') invia()
+                      if (e.key === 'Enter' && !busy) invia()
+                      scorriConITasti(e, storiaRef.current)
                     }}
                   />
                   <button className="gw-send" onClick={invia} disabled={busy || !input.trim()}>
                     Invia
                   </button>
                 </>
-              ) : (
+              )}
+              {(gameOver || altrove || !running) && (
                 <button className="gw-replay" onClick={() => void resetGame()} disabled={busy || !state}>
                   Rigioca
                 </button>

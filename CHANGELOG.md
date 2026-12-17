@@ -4,6 +4,30 @@ Tutti i cambiamenti significativi a questo progetto saranno documentati in quest
 
 ---
 
+## [Non rilasciato] — gli strumenti per Favella Studio 1.5.0
+### 🧰 `strumenti_ide` e il sidecar 0.16.0 (il motore resta 1.6.3)
+Solo gli strumenti che Favella Studio usa per i suoi pannelli: compilatore, grammatica
+e gioco non cambiano, e le storie ufficiali compilano e si giocano identiche.
+- **Una compilazione per tutti i pannelli**: l'analisi della storia è in cache (le ultime
+  quattro versioni del testo), e gli analizzatori la condividono.
+- **Span con le colonne** (`col`, `endCol`): ogni frase ha la sua posizione esatta, anche
+  quando sulla stessa riga ce ne sono altre.
+- **Riscrittura fedele**: `serializza_frase` scrive nello stile dell'autore (gli articoli
+  di stati e contatori, le preposizioni dei luoghi, «adesso» anche nel ramo
+  «altrimenti») e copre tutte le frasi del linguaggio. Corretti: «moltiplica/dividi/resto»
+  riscritti come «diminuisci»; il doppio articolo («sulla la tuta»); l'accordo («Le chiavi
+  sono…», «si chiamano», «1 oggetto», «1 spazio», «nella scatola»).
+- **Uscite**: il ritorno automatico si lega alla frase giusta anche con due collegamenti
+  fra le stesse stanze; `oneWay` dice solo il «senza ritorno» scritto.
+- **Modelli nuovi**: `analizza_presentazione`, gli arrivi, le battute con condizione, gli
+  argomenti, le varianti delle descrizioni; gli span dei valori in cui vince l'ultima
+  frase (partenza, capacità, posto) sono quelli dell'ultima.
+- **Sidecar 0.16.0**: `world.story`, `session.save` v2 (sorgenti, impronta, versione del
+  motore) e `session.load` che dice se la storia è cambiata; il comando rigiocato è un
+  evento `comando`; le quadre letterali tornano «\\[» «\\]» nei modelli dei pannelli.
+
+---
+
 ## [1.6.3] - 2026-11-26
 ### 🔐 L'impronta di stato vede le relazioni e le scorte; la cache del parser ha un tetto
 Due correzioni interne, nate da una revisione del motore. Nessuna frase nuova,

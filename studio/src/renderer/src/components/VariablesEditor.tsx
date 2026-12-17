@@ -1,4 +1,8 @@
 import { useEffect, useState } from 'react'
+import { idDiNome } from '../utils/posizione'
+import { parolaSola } from './logicBuilder'
+import { useInVolo } from '../utils/invio'
+import { useInvioUnico } from '../utils/invio'
 import { useStudio } from '../store'
 import type { VarState, VarCounter, VarComputed, Operando, OutlineSpan, SerializeSpec } from '../../../shared/protocol'
 import Finestra from './Finestra'
@@ -43,6 +47,10 @@ export default function VariablesEditor(): JSX.Element {
   const setInitial = (s: VarState, value: string): void => {
     const v = value.trim()
     if (!v) return
+    if (!parolaSola(v)) {
+      useStudio.setState({ editError: 'Il valore di uno stato è una parola sola (es. «inquieta»).' })
+      return
+    }
     void applyStatement({ op: 'state_init', name: s.name, value: v }, s.initialSpan ?? undefined)
   }
 
@@ -50,6 +58,10 @@ export default function VariablesEditor(): JSX.Element {
   // il commento; altrimenti replace (se esiste) o append.
   const setValues = (s: VarState, values: string[]): void => {
     const puliti = Array.from(new Set(values.map((x) => x.trim().toLowerCase()).filter(Boolean)))
+    if (!puliti.every(parolaSola)) {
+      useStudio.setState({ editError: 'Ogni valore di uno stato è una parola sola (es. «inquieta»).' })
+      return
+    }
     if (puliti.length === 0) {
       if (s.valuesComment?.span) void deleteStatement(s.valuesComment.span)
       return
@@ -141,7 +153,7 @@ export default function VariablesEditor(): JSX.Element {
                 className="btn-icona"
                 aria-label={`Elimina il contatore ${c.name}`}
                 title="Elimina questo contatore"
-                onClick={() => void eliminaSpans([c.declSpan, c.initialSpan], `Contatore «${c.name}» eliminato`)}
+                onClick={() => void eliminaSpans([c.declSpan, c.initialSpan, c.clamp?.span ?? null], `Contatore «${c.name}» eliminato`)}
               >
                 <IconaChiudi />
               </button>
@@ -204,6 +216,8 @@ function ClampRow({
     setMax(clamp && estremoLetterale(clamp.max) !== null ? String(estremoLetterale(clamp.max)) : '')
   }, [clamp])
 
+  const invia = useInvioUnico(clamp ? `${minLett}…${maxLett}` : '')
+
   // Un estremo dinamico: nessun campo, solo il testo della frase (sola lettura).
   if (dinamico && clamp) {
     return (
@@ -225,7 +239,7 @@ function ClampRow({
     const b = parseInt(max, 10)
     if (Number.isNaN(a) || Number.isNaN(b) || b < a) return
     if (clamp && a === minLett && b === maxLett) return
-    onSet(c, a, b)
+    invia(`${a}…${b}`, async () => onSet(c, a, b))
   }
 
   return (
@@ -237,6 +251,7 @@ function ClampRow({
         value={min}
         onChange={(e) => setMin(e.target.value)}
         onBlur={applica}
+        onKeyDown={(e) => e.key === 'Enter' && applica()}
       />
       <span className="aiuto">e</span>
       <input
@@ -355,8 +370,11 @@ function CounterInitial({
   useEffect(() => setV(String(c.initial)), [c.initial])
   return (
     <div className="var-values var-counter-init">
-      <label className="aiuto">parte da</label>
+      <label className="aiuto" htmlFor={'parte-' + c.name}>
+        parte da
+      </label>
       <input
+        id={'parte-' + c.name}
         type="number"
         value={v}
         onChange={(e) => setV(e.target.value)}
@@ -375,7 +393,9 @@ function CounterInitial({
 // elenco valori ammessi (scope completo → i dropdown del builder si popolano subito).
 function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
   const appendStatements = useStudio((s) => s.appendStatements)
-  const nomiUsati = useStudio((s) => new Set([...(s.variables?.states ?? []).map((x) => x.name), ...(s.variables?.counters ?? []).map((x) => x.name)]))
+  // Per identità, come il motore: «L'atmosfera» e «atmosfera» sono lo stesso stato.
+  const nomiUsati = useStudio((s) => new Set([...(s.variables?.states ?? []).map((x) => idDiNome(x.name)), ...(s.variables?.counters ?? []).map((x) => idDiNome(x.name))]))
+  const nomeOccupato = useStudio((s) => s.nomeOccupato)
   const [tipo, setTipo] = useState<'stato' | 'contatore'>('stato')
   const [nome, setNome] = useState('')
   const [iniziale, setIniziale] = useState('')
@@ -385,14 +405,18 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
 
   const aggiungiVal = (): void => {
     const v = nuovoVal.trim().toLowerCase()
-    if (!v) return
+    if (!v || !parolaSola(v)) return
     setValori((prev) => Array.from(new Set([...prev, v])))
     setNuovoVal('')
   }
 
-  const nomeLibero = !nomiUsati.has(nome.trim().toLowerCase())
-  const valido = nome.trim().length > 0 && nomeLibero
+  const nomeLibero = !nomiUsati.has(idDiNome(nome))
+  // Una stanza o una cosa con lo stesso nome (o un nome che il motore non accetta).
+  const altroNome = nome.trim() ? nomeOccupato(nome) : null
+  const valoriOk = valori.every(parolaSola) && (!iniziale.trim() || parolaSola(iniziale))
+  const valido = nome.trim().length > 0 && nomeLibero && !altroNome && (tipo === 'contatore' || valoriOk)
 
+  const [inVolo, esegui] = useInVolo()
   const crea = async (): Promise<void> => {
     const name = nome.trim()
     if (!name) return
@@ -411,8 +435,7 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
       if (tutti.length > 0) specs.push({ op: 'state_values_comment', name, values: tutti })
       if (init) specs.push({ op: 'state_init', name, value: init })
     }
-    await appendStatements(specs)
-    onDone()
+    if (await appendStatements(specs)) onDone()
   }
 
   return (
@@ -426,7 +449,7 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
           <button className="btn btn-quieto" onClick={onDone}>
             Annulla
           </button>
-          <button className="btn btn-primario" disabled={!valido} onClick={() => void crea()}>
+          <button className="btn btn-primario" disabled={!valido || inVolo} aria-busy={inVolo} onClick={() => esegui(crea)}>
             Crea {tipo === 'stato' ? 'lo stato' : 'il contatore'}
           </button>
         </>
@@ -434,15 +457,14 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
     >
         <div className="modulo">
           <div className="objed-field">
-            <label>Tipo</label>
-            <div className="objed-seg">
-              <button className={tipo === 'stato' ? 'on' : ''} onClick={() => setTipo('stato')}>
+            <span className="etichetta-gruppo" id="var-tipo">
+              Tipo
+            </span>
+            <div className="objed-seg" role="radiogroup" aria-labelledby="var-tipo">
+              <button role="radio" aria-checked={tipo === 'stato'} className={tipo === 'stato' ? 'on' : ''} onClick={() => setTipo('stato')}>
                 Stato (a parole)
               </button>
-              <button
-                className={tipo === 'contatore' ? 'on' : ''}
-                onClick={() => setTipo('contatore')}
-              >
+              <button role="radio" aria-checked={tipo === 'contatore'} className={tipo === 'contatore' ? 'on' : ''} onClick={() => setTipo('contatore')}>
                 Contatore (numero)
               </button>
             </div>
@@ -454,8 +476,9 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
           </div>
 
           <div className="objed-field">
-            <label>Nome</label>
+            <label htmlFor="var-nome">Nome</label>
             <input
+              id="var-nome"
               autoFocus
               value={nome}
               aria-invalid={!nomeLibero}
@@ -463,12 +486,14 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
               onChange={(e) => setNome(e.target.value)}
             />
             {!nomeLibero && <p className="errore-campo">Esiste già uno stato o un contatore con questo nome.</p>}
+            {nomeLibero && altroNome && <p className="errore-campo">{altroNome}</p>}
           </div>
 
           {tipo === 'contatore' && (
             <div className="objed-field">
-              <label>Valore iniziale</label>
+              <label htmlFor="var-iniziale-n">Valore iniziale</label>
               <input
+                id="var-iniziale-n"
                 type="number"
                 value={inizialeCont}
                 onChange={(e) => setInizialeCont(e.target.value)}
@@ -479,15 +504,17 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
           {tipo === 'stato' && (
             <>
               <div className="objed-field">
-                <label>Valore iniziale</label>
+                <label htmlFor="var-iniziale">Valore iniziale</label>
                 <input
+                  id="var-iniziale"
+                  aria-invalid={!!iniziale.trim() && !parolaSola(iniziale)}
                   value={iniziale}
                   placeholder="es. tranquilla"
                   onChange={(e) => setIniziale(e.target.value)}
                 />
               </div>
               <div className="objed-field">
-                <label>Valori ammessi (oltre all'iniziale)</label>
+                <span className="etichetta-gruppo">Valori ammessi (oltre all'iniziale)</span>
                 <div className="objed-chips">
                   {valori.length === 0 && (
                     <span className="nota-riquadro">facoltativo — popolano i menu del builder</span>
@@ -497,6 +524,7 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
                       {v}
                       <button
                         title="Togli"
+                        aria-label={`Togli il valore ${v}`}
                         onClick={() => setValori((prev) => prev.filter((x) => x !== v))}
                       >
                         ×
@@ -507,6 +535,7 @@ function VariableForm({ onDone }: { onDone: () => void }): JSX.Element {
                 <div className="objed-add">
                   <input
                     value={nuovoVal}
+                    aria-label="Un valore ammesso"
                     placeholder="aggiungi un valore (es. inquieta)"
                     onChange={(e) => setNuovoVal(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && aggiungiVal()}

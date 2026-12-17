@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useStudio, infoStoria } from '../store'
 import { defSezione, sezioneDi } from '../sezioni'
 import { nomeFile, stessoFile } from '../utils/progetto'
@@ -14,6 +14,7 @@ import VariablesEditor from './VariablesEditor'
 import RelazioniEditor from './RelazioniEditor'
 import DialoguesEditor from './DialoguesEditor'
 import WordsEditor from './WordsEditor'
+import PresentazioneEditor from './PresentazioneEditor'
 import EditorPane from './EditorPane'
 import Riparo from './Riparo'
 import { IconaAvviso, IconaChiudi } from './Icone'
@@ -108,12 +109,8 @@ export default function Workspace(): JSX.Element | null {
   const loadGraph = useStudio((s) => s.loadWorldGraph)
   const loadSnapshot = useStudio((s) => s.loadWorldSnapshot)
   const loadDebug = useStudio((s) => s.loadDebugHistory)
-  const loadOutline = useStudio((s) => s.loadOutline)
-  const loadRules = useStudio((s) => s.loadRules)
-  const loadVariables = useStudio((s) => s.loadVariables)
-  const loadRelations = useStudio((s) => s.loadRelations)
-  const loadDialogues = useStudio((s) => s.loadDialogues)
-  const loadWords = useStudio((s) => s.loadWords)
+  const loadSessionGraph = useStudio((s) => s.loadSessionGraph)
+  const ricarica = useStudio((s) => s.ricarica)
   const gameRunning = useStudio((s) => s.gameRunning)
   const revisione = useStudio((s) => s.revisione)
   const info = useStudio((s) => {
@@ -135,43 +132,41 @@ export default function Workspace(): JSX.Element | null {
   // Il lato della Prova effettivamente visibile (per sapere che cosa ricaricare).
   const latoProva = tab === 'stato' || tab === 'debug' ? tab : provaLato
 
-  // All'apertura di ogni vista aggiorna i dati: Mappa → topologia, Partita →
-  // snapshot live, Passo passo → history dei turni, gli editor → il loro modello.
+  // [Studio 1.5] I pannelli che modificano il testo lavorano su modelli calcolati da UNA
+  // revisione del testo (vedi modelliRev): si ricaricano tutti insieme quando si apre
+  // la sezione, quando si cambia storia e, poco dopo, mentre si scrive accanto. Prima
+  // ogni pannello caricava il suo a modo suo, e il testo scritto accanto non compariva
+  // finché non si cambiava scheda (e una modifica dal pannello poteva cadere sulla riga
+  // sbagliata).
+  const pannelloDiModifica = tab !== null && tab !== 'gioca' && tab !== 'stato' && tab !== 'debug'
+  const storiaPrima = useRef(info)
   useEffect(() => {
-    if (tab === 'mappa') {
-      void loadGraph()
-      void loadOutline()
+    if (!pannelloDiModifica) return
+    if (storiaPrima.current !== info) {
+      storiaPrima.current = info
+      // Un'altra storia: le righe del pannello di prima non valgono più per nessuna modifica.
+      useStudio.setState((s) => ({ revisione: s.revisione + 1, modelliRev: -1 }))
     }
-    if (tab === 'oggetti' || tab === 'stanze') void loadOutline()
-    if (tab === 'relazioni') {
-      // L'editor usa il modello delle relazioni e l'outline (nomi di stanze/oggetti).
-      void loadRelations()
-      void loadOutline()
-    }
-    if (tab === 'personaggi') {
-      void loadOutline()
-      void loadDialogues()
-    }
-    if (tab === 'regole') void loadRules()
-    if (tab === 'stati') void loadVariables()
-    if (tab === 'dialoghi') void loadDialogues()
-    if (tab === 'parole') void loadWords()
+    const s = useStudio.getState()
+    if (s.modelliRev !== s.revisione) void ricarica()
+  }, [tab, info, pannelloDiModifica, ricarica])
+  useEffect(() => {
+    if (!pannelloDiModifica) return
+    const t = setTimeout(() => {
+      const s = useStudio.getState()
+      if (s.modelliRev !== s.revisione) void ricarica()
+    }, 450)
+    return () => clearTimeout(t)
+  }, [revisione, pannelloDiModifica, ricarica])
+
+  // La Prova: la partita (stato, mappa giocata, passo passo).
+  useEffect(() => {
     if (tab === 'gioca' || tab === 'stato' || tab === 'debug') {
       if (latoProva === 'stato') void loadSnapshot()
-      if (latoProva === 'mappa') void loadGraph()
+      if (latoProva === 'mappa') void (gameRunning ? loadSessionGraph() : loadGraph())
       if (latoProva === 'debug') void loadDebug()
     }
-  }, [tab, latoProva, loadGraph, loadSnapshot, loadDebug, loadOutline, loadRules, loadVariables, loadRelations, loadDialogues, loadWords])
-
-  // La Mappa segue il testo mentre si scrive (solo in anteprima, senza partita in corso).
-  useEffect(() => {
-    if (tab !== 'mappa' || gameRunning) return
-    const t = setTimeout(() => {
-      void loadGraph()
-      void loadOutline()
-    }, 500)
-    return () => clearTimeout(t)
-  }, [tab, revisione, gameRunning, loadGraph, loadOutline])
+  }, [tab, latoProva, gameRunning, loadGraph, loadSessionGraph, loadSnapshot, loadDebug])
 
   if (tab === null) return null
   const sezione = defSezione(sezioneDi(tab))
@@ -181,7 +176,9 @@ export default function Workspace(): JSX.Element | null {
     <section className={'lavoro lavoro-' + sezione.id} aria-labelledby="lavoro-titolo">
       <header className="lavoro-testa">
         <div className="lavoro-titolo">
-          <h1 id="lavoro-titolo">{sezione.titolo}</h1>
+          <h1 id="lavoro-titolo" tabIndex={-1}>
+            {sezione.titolo}
+          </h1>
           <p>{sezione.descrizione}</p>
         </div>
 
@@ -254,6 +251,7 @@ export default function Workspace(): JSX.Element | null {
                 {tab === 'stati' && <VariablesEditor />}
                 {tab === 'dialoghi' && <DialoguesEditor />}
                 {tab === 'parole' && <WordsEditor />}
+                {tab === 'presentazione' && <PresentazioneEditor />}
               </>
             )}
           </Riparo>

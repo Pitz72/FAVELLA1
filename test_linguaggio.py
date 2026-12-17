@@ -6634,11 +6634,12 @@ def test_forme_nuove_nell_ide():
     regola = [r for r in mondo.regole if r.verbo == "tocca"][0]
     cond = _serializza_condizione(_cond_to_json(regola.condizione, mondo))
     cons = [_serializza_conseguenza(_conseq_to_json(c, mondo)) for c in regola.conseguenze]
-    _check("La mela non è qui" in cond and "La guardia ha Il sigillo" in cond,
-           "condizioni di posizione e di possesso dei personaggi")
-    _check(cons == ["La mela non è più rossa", "La cucina collega est a La dispensa",
-                    "La cucina non collega più nord", "La guardia ha La mela"],
-           "conseguenze nuove")
+    # [Studio 1.5] A metà frase l'articolo è minuscolo, come lo scrive l'autore.
+    _check("la mela non è qui" in cond and "la guardia ha il sigillo" in cond,
+           f"condizioni di posizione e di possesso dei personaggi ({cond})")
+    _check(cons == ["la mela non è più rossa", "la cucina collega est a la dispensa",
+                    "la cucina non collega più nord", "la guardia ha la mela"],
+           f"conseguenze nuove ({cons})")
     src2 = src + f'Invece di premi la guardia se {cond}: dire "y" e adesso {" e adesso ".join(cons)}.\n'
     _check(compila(src2)[0] is not None, "il testo riscritto compila di nuovo")
 
@@ -6820,10 +6821,11 @@ def test_forme_del_blocco_f_nell_ide():
     modello = analizza_regole(percorso)
     regola = modello["rules"][0]
     testo = _serializza_regola(regola)
-    _check(testo == 'Prima di prendi qualcosa di pesante se La porta è aperta: dire "Uff." '
+    # [Studio 1.5] Riscritta, la frase è quella dell'autore, lettera per lettera.
+    _check(testo == 'Prima di prendi qualcosa di pesante se la porta è aperta: dire "Uff."; '
                     'altrimenti dire "No.".', f"regola riscritta: {testo}")
     demone = _serializza_demone(modello["demons"][0])
-    _check(demone.startswith("3 turni dopo che La miccia è accesa: dire"), f"timer riscritto: {demone}")
+    _check(demone == '3 turni dopo che la miccia è accesa: dire "BUM!".', f"timer riscritto: {demone}")
     _check(compila(src + testo + "\n" + demone + "\n")[0] is not None, "il testo riscritto compila")
 
 
@@ -8072,7 +8074,7 @@ def test_studio_123_il_sidecar_e_le_frasi_nuove():
     archi = {(e["from"], e["direction"]): e.get("conditional") for e in grafo["edges"]}
     _check(archi.get(("sala", "est")) is True and archi.get(("gola", "ovest")) is True
            and archi.get(("sala", "ovest")) is False, f"la mappa sa quali uscite hanno una condizione ({archi})")
-    _check(favella_server.rpc_engine_version({}).get("sidecar") == "0.15.0", "sidecar 0.15.0")
+    _check(favella_server.rpc_engine_version({}).get("sidecar") == "0.16.0", "sidecar 0.16.0")
 
 
 _CORPUS_GUARDIA_150 = (
@@ -8330,8 +8332,9 @@ def test_studio_160_invariante_round_trip():
     t1 = serializza_frase({"op": "clamp_decl", "name": "la sete", "min": 0, "max": 100})
     t2 = serializza_frase({"op": "clamp_decl", "name": "il vigore",
                            "min": 0, "max": {"kind": "var", "name": "soglia"}})
-    _check(t1.get("text") == "la sete resta sempre fra 0 e 100.", f"serializza letterale ({t1})")
-    _check(t2.get("text") == "il vigore resta sempre fra 0 e [soglia].", f"serializza dinamica ({t2})")
+    # [Studio 1.5] A inizio frase il nome prende la maiuscola.
+    _check(t1.get("text") == "La sete resta sempre fra 0 e 100.", f"serializza letterale ({t1})")
+    _check(t2.get("text") == "Il vigore resta sempre fra 0 e [soglia].", f"serializza dinamica ({t2})")
     # Ricompilando la frase riscritta, l'invariante è identica.
     src2 = (
         "La cella è una stanza.\nIl giocatore comincia nella cella.\n"
@@ -8685,12 +8688,15 @@ def test_studio_160_procedure_round_trip():
     procs = {p["name"]: p for p in d.get("procedures", [])}
     _check("riposa" in procs and procs["riposa"].get("span") is not None,
            f"la definizione della procedura è esposta con lo span ({list(procs)})")
+    # [Studio 1.5] Ogni conseguenza porta anche 'text', la sua frase canonica.
     _check(procs["riposa"]["consequences"] == [
-        {"op": "count", "name": "sete", "mode": "diminuisci", "value": 3},
-        {"op": "count", "name": "vigore", "mode": "aumenta", "value": 1}],
+        {"op": "count", "name": "sete", "mode": "diminuisci", "value": 3,
+         "text": "diminuisci la sete di 3"},
+        {"op": "count", "name": "vigore", "mode": "aumenta", "value": 1,
+         "text": "aumenta il vigore"}],
         f"il corpo della procedura è nel modello ({procs['riposa']['consequences']})")
     r = d["rules"][0]
-    _check(r["consequences"] == [{"op": "callProc", "name": "riposa"}],
+    _check(r["consequences"] == [{"op": "callProc", "name": "riposa", "text": "esegui riposa"}],
            f"la conseguenza-invocazione è nel modello ({r['consequences']})")
     frase = _serializza_regola(dict(r, op="rule"))
     _check("esegui riposa" in frase, f"la regola si riscrive con l'invocazione ({frase})")
@@ -8715,7 +8721,7 @@ def test_studio_160_b1_round_trip():
     d_inv = serializza_frase({"op": "stock_player", "name": "pozioni", "n": 3})
     _check(d_inv.get("text") == "Il giocatore ha 3 pozioni.", f"stock_player ({d_inv})")
     d_luogo = serializza_frase({"op": "stock_place", "name": "frecce", "n": 5, "place": "La faretra"})
-    _check(d_luogo.get("text") == "Ci sono 5 frecce in la faretra.", f"stock_place ({d_luogo})")
+    _check(d_luogo.get("text") == "Ci sono 5 frecce nella faretra.", f"stock_place ({d_luogo})")
     testo_ricostruito = (
         "La cella è una stanza.\nIl giocatore comincia nella cella.\n"
         "La faretra è un contenitore.\nLa faretra è nella cella.\n"
@@ -8737,10 +8743,12 @@ def test_studio_160_b1_round_trip():
     d = regole_strutturate(src)
     _check(d.get("ok"), "analizza_regole regge le condizioni di scorta")
     cond_conta = next(r["condition"] for r in d["rules"] if r.get("verb") == "conta")
-    _check(cond_conta == {"op": "stock", "id": "pozione", "name": "pozioni", "cmp": ">=", "value": 2},
+    _check(cond_conta == {"op": "stock", "id": "pozione", "name": "pozioni", "cmp": ">=", "value": 2,
+                          "text": "il giocatore ha almeno 2 pozioni"},
            f"la condizione 'almeno' è nel modello ({cond_conta})")
     cond_vuota = next(r["condition"] for r in d["rules"] if r.get("verb") == "vuota")
-    _check(cond_vuota == {"op": "stock", "id": "pozione", "name": "pozioni", "cmp": "==", "value": 0},
+    _check(cond_vuota == {"op": "stock", "id": "pozione", "name": "pozioni", "cmp": "==", "value": 0,
+                          "text": "non restano pozioni"},
            f"la condizione 'scorta a zero' è nel modello ({cond_vuota})")
     frase_conta = _serializza_regola(dict(next(r for r in d["rules"] if r.get("verb") == "conta"), op="rule"))
     _check("il giocatore ha almeno 2 pozioni" in frase_conta, f"riscrive 'almeno' ({frase_conta})")
@@ -9288,7 +9296,7 @@ def test_studio_160_sidecar_regge_i_costrutti():
     from strutture import VERSIONE_MOTORE
     _check(ver.get("engine") == VERSIONE_MOTORE,
            f"il sidecar riporta il motore {VERSIONE_MOTORE} ({ver.get('engine')})")
-    _check(ver.get("sidecar") == "0.15.0", f"il sidecar passa alla 0.15.0 ({ver.get('sidecar')})")
+    _check(ver.get("sidecar") == "0.16.0", f"il sidecar passa alla 0.16.0 ({ver.get('sidecar')})")
 
 
 def test_studio_160_vincibilita_sidecar():
@@ -9325,6 +9333,277 @@ def test_studio_160_vincibilita_sidecar():
             f.write("La stanza è una stanza.\nIl giocatore comincia nel vuoto.\n")
         w2 = favella_server.rpc_world_winnability({"path": percorso})
     _check(not w2.get("ok") and w2.get("errors"), "su una storia che non compila: ok=False + errors")
+
+
+
+# --- Test: [Studio 1.5] gli strumenti di Studio riscrivono ogni frase come l'autore ---
+
+_CORPUS_STUDIO_15 = (
+    'Il titolo è "Prova".\nLa riga di stato è "[luogo] · [sete]".\n'
+    'Il testo "saluto" è "Ciao.".\nIl messaggio "non capisco" è "Come?".\n'
+    '"lancia" è un comando.\n"guarda in alto" è un comando senza oggetto.\n'
+    '"esamina" non fa passare il tempo.\n'
+    "La cucina è una stanza.\nLa plancia è una stanza.\nLa stiva è una stanza.\n"
+    "La cucina collega nord a la plancia.\nLa plancia collega giù a la stiva.\n"
+    "La stiva è buia.\nIl giocatore comincia in cucina.\n"
+    "La descrizione della cucina se la lampada è accesa è \"Luce.\".\n"
+    "La descrizione della cucina è \"Buio.\".\n"
+    "La lampada è una cosa.\nLa lampada è in cucina.\nLa lampada è prendibile.\n"
+    "La lampada è spenta.\nLa lampada illumina.\n"
+    "Il muro è una cosa.\nIl muro è in cucina.\nIl muro è anche in plancia.\nIl muro è di scena.\n"
+    "Saverio è un personaggio.\nSaverio è sulla plancia.\nLa moneta è una cosa.\nSaverio ha la moneta.\n"
+    "La sete è un contatore.\nLa sete parte da 10.\nI punti sono un contatore.\n"
+    "Il meteo è uno stato.\nIl meteo è sereno.\n"
+    "La protezione è attiva quando la lampada è accesa.\n"
+    'Invece di lancia la lampada contro il muro: dire "Crac." e adesso moltiplica la sete per 2 '
+    "e adesso dividi i punti per 3 e adesso riduci la sete modulo 7 e adesso la sete resta fra 0 e 50.\n"
+    'Invece di guarda in alto: adesso aumenta i punti e poi dire "[punti]".\n'
+    "Prima di metti qualcosa di pesante sul muro se non (la sete è 0 oppure càpita (1 su 2)): "
+    'dire "No." e basta; altrimenti dire "Sì.".\n'
+    "Ogni due turni: aumenta la sete.\n"
+    "Quando il meteo è sereno: aumenta i punti.\n"
+    '3 turni dopo che la lampada è accesa: dire "Olio finito." e adesso la lampada è spenta.\n'
+    "Quando il giocatore entra in stiva per la prima volta se Saverio ha la moneta: "
+    'dire "Freddo." e adesso il giocatore è sulla plancia.\n'
+    'Se chiedi a Saverio di "moneta" oppure "soldi": dire "È mia." e adesso aumenta i punti.\n'
+    'Il dialogo di Saverio comincia con "ciao".\n'
+    'Saverio al nodo "ciao" dice "Salve.".\n'
+    'Saverio al nodo "ciao" dice "Di nuovo?" se la sete è almeno 3.\n'
+    'Al nodo "ciao" l\'opzione "Addio." chiude il dialogo.\n'
+)
+
+
+def _con_file(src, funzione):
+    with tempfile.TemporaryDirectory() as cartella:
+        percorso = os.path.join(cartella, "storia.fav")
+        with open(percorso, "w", encoding="utf-8") as f:
+            f.write(src)
+        return funzione(percorso)
+
+
+def test_studio_15_ogni_frase_ha_il_suo_span():
+    print("[Studio 1.5: ogni regola, evento, demone, arrivo e argomento ha la sua frase]")
+    from strumenti_ide import analizza_regole, analizza_dialoghi
+    def leggi(p):
+        return analizza_regole(p), analizza_dialoghi(p)
+    r, d = _con_file(_CORPUS_STUDIO_15, leggi)
+    _check(r["ok"] and d["ok"], "i due modelli si leggono")
+    tutte = r["rules"] + r["events"] + r["demons"] + r["arrivals"] + d["topics"]
+    _check(all(x.get("span") for x in tutte),
+           f"nessuna frase senza span ({[x.get('verb') or x.get('mode') for x in tutte if not x.get('span')]})")
+    _check(len(r["arrivals"]) == 1 and r["arrivals"][0]["firstTime"], "l'arrivo c'è, con «per la prima volta»")
+    _check(len(d["topics"]) == 1 and d["topics"][0]["keys"] == ["moneta", "soldi"], "l'argomento c'è, con le sue parole")
+    righe = [l for n in d["nodes"] for l in n["lines"]]
+    _check(len(righe) == 2 and any(l["condition"] for l in righe), "il nodo elenca anche la battuta con una condizione")
+    demone_dopo = [x for x in r["demons"] if x["mode"] == "dopo"]
+    _check(demone_dopo and demone_dopo[0]["n"] == 3, "il timer «3 turni dopo che» porta il suo ritardo")
+    _check(any(x.get("plain") for x in r["demons"]), "«Quando X:» senza «diventa vera» si riconosce")
+
+
+def test_studio_15_riscrittura_letterale():
+    print("[Studio 1.5: riscritta da Studio, ogni frase di logica è quella dell'autore]")
+    from strumenti_ide import analizza_regole, analizza_dialoghi, serializza_frase, stile_di
+    def prova(p):
+        r, d = analizza_regole(p), analizza_dialoghi(p)
+        nomi, luoghi = stile_di(p)
+        righe = open(p, encoding="utf-8").read().split("\n")
+        diversi = []
+        def confronta(voce, op, extra=None):
+            spec = dict(voce, op=op, **(extra or {}))
+            testo = serializza_frase(spec, nomi, luoghi).get("text")
+            originale = righe[voce["span"]["line"] - 1]
+            if testo != originale:
+                diversi.append((originale, testo))
+        for x in r["rules"]:
+            confronta(x, "rule")
+        for x in r["events"]:
+            confronta(x, "event")
+        for x in r["demons"]:
+            confronta(x, "demon")
+        for x in r["arrivals"]:
+            confronta(x, "arrival")
+        for x in d["topics"]:
+            confronta(x, "topic")
+        for n in d["nodes"]:
+            for l in n["lines"]:
+                confronta(l, "node_line", {"speaker": l["speaker"]["name"], "node": n["label"], "line": l["text"]})
+        return diversi
+    diversi = _con_file(_CORPUS_STUDIO_15, prova)
+    # 'Ogni due turni' torna 'Ogni 2 turni': è l'unica differenza ammessa (numero in lettere).
+    restanti = [x for x in diversi if x[0] != "Ogni due turni: aumenta la sete."]
+    _check(not restanti, f"identiche lettera per lettera ({restanti[:3]})")
+
+
+def test_studio_15_contatori_e_regole_non_si_corrompono():
+    print("[Studio 1.5: «moltiplica», «dividi», «modulo», «resta fra» non diventano «diminuisci»]")
+    from strumenti_ide import serializza_frase
+    for modo, atteso in (("moltiplica", "moltiplica la forza per 2"), ("dividi", "dividi la forza per 2"),
+                         ("modulo", "riduci la forza modulo 2")):
+        t = serializza_frase({"op": "rule", "verb": "esamina", "response": "x",
+                              "consequences": [{"op": "count", "name": "forza", "mode": modo, "value": 2}]},
+                             {"forza": "la forza"}, {})["text"]
+        _check(atteso in t, f"{modo} → «{atteso}» ({t})")
+    t = serializza_frase({"op": "rule", "verb": "usa", "response": "x",
+                          "target": {"kind": "object", "name": "La cella", "prep": "sulla", "secondaryName": "La tuta"},
+                          "consequences": []})["text"]
+    _check("usa la cella sulla tuta" in t, f"niente doppio articolo dopo una preposizione articolata ({t})")
+    t = serializza_frase({"op": "event", "mode": "ogni", "n": 2, "response": "",
+                          "consequences": [{"op": "count", "name": "sete", "mode": "aumenta", "value": 1}]})["text"]
+    _check(t == "Ogni 2 turni: aumenta sete.", f"un evento senza «dire» non inventa un «dire \"\"» ({t})")
+    t = serializza_frase({"op": "demon", "mode": "dopo", "n": 3, "response": "x",
+                          "condition": {"op": "prop", "id": "miccia", "name": "La miccia", "prop": "accesa"},
+                          "consequences": []})["text"]
+    _check(t.startswith("3 turni dopo che la miccia è accesa"), f"il ritardo del timer resta 3 ({t})")
+    t = serializza_frase({"op": "counter_decl", "name": "i passi", "intended": True})["text"]
+    _check(t == "I passi sono un contatore (voluto).", f"la copula concorda col plurale ({t})")
+
+
+def test_studio_15_contesto_in_cache():
+    print("[Studio 1.5: una storia si compila una volta sola per tutti i pannelli]")
+    import strumenti_ide as S
+    import compilatore
+    def prova(p):
+        S.svuota_cache_contesti()
+        chiamate = {"n": 0}
+        originale = compilatore.costruisci_symbol_table
+        def contata(*a, **k):
+            chiamate["n"] += 1
+            return originale(*a, **k)
+        S.costruisci_symbol_table = contata
+        try:
+            for f in (S.analizza_outline, S.analizza_regole, S.analizza_variabili, S.analizza_relazioni,
+                      S.analizza_dialoghi, S.analizza_parole, S.analizza_presentazione):
+                f(p)
+        finally:
+            S.costruisci_symbol_table = originale
+        prima = chiamate["n"]
+        testo = open(p, encoding="utf-8").read() + "\nIl vaso è una cosa.\n"
+        o = S.analizza_outline(p, testo)
+        return prima, o
+    prima, o = _con_file(_CORPUS_STUDIO_15, prova)
+    _check(prima == 1, f"sette modelli, un solo albero del parser ({prima})")
+    _check(any(x["id"] == "vaso" for x in o["objects"]), "un testo diverso si rilegge da capo")
+
+
+def test_studio_15_modelli_nuovi():
+    print("[Studio 1.5: presentazione, descrizioni, luci, scena, presenze, inventario]")
+    from strumenti_ide import analizza_outline, analizza_presentazione, analizza_parole, analizza_variabili
+    def leggi(p):
+        return analizza_outline(p), analizza_presentazione(p), analizza_parole(p), analizza_variabili(p)
+    o, st, w, v = _con_file(_CORPUS_STUDIO_15, leggi)
+    cucina = next(r for r in o["rooms"] if r["id"] == "cucina")
+    _check(cucina["descSpan"] and cucina["descExtra"] and cucina["descExtra"][0]["conditionText"] == "la lampada è accesa",
+           "la descrizione di base e quella con una condizione sono due frasi distinte")
+    stiva = next(r for r in o["rooms"] if r["id"] == "stiva")
+    _check(stiva["dark"] and stiva["darkSpan"], "la stanza buia, con la sua frase")
+    per_id = {x["id"]: x for x in o["objects"]}
+    _check(per_id["lampada"]["lightSource"] and per_id["muro"]["scenery"], "«illumina» e «di scena»")
+    _check([a["id"] for a in per_id["muro"]["alsoIn"]] == ["plancia"], "«è anche in»")
+    _check(per_id["moneta"]["location"]["held"] and per_id["moneta"]["location"]["id"] == "saverio",
+           "una cosa tenuta da un personaggio")
+    _check(st["ok"] and st["title"]["value"] == "Prova" and st["statusLine"]["value"] == "[luogo] · [sete]"
+           and [m["key"] for m in st["messages"]] == ["non capisco"] and st["texts"][0]["name"] == "saluto",
+           "la presentazione della storia")
+    _check([x["word"] for x in w["freeVerbs"]] == ["esamina"], "i verbi che non fanno passare il tempo")
+    calc = v["computed"][0]
+    _check(calc["clauses"][0]["conditionText"] == "la lampada è accesa" and calc["clauses"][0]["span"],
+           "ogni clausola di uno stato calcolato, con la sua condizione")
+
+
+def test_studio_15_riordino_completo():
+    print("[Studio 1.5: il riordino dà un posto a ogni frase e non cambia il gioco]")
+    from strumenti_ide import riordina_sorgente
+    def prova(p):
+        return riordina_sorgente(p)
+    r = _con_file(_CORPUS_STUDIO_15, prova)
+    _check(r.get("ok"), "il riordino riesce")
+    testo = r["text"]
+    _check(testo.index("Il titolo è") < testo.index("La cucina è una stanza"), "la presentazione in cima")
+    _check(testo.index("La stiva è buia") < testo.index("La lampada è una cosa"), "«è buia» sta con la sua stanza")
+    m0, _ = _partita(_CORPUS_STUDIO_15, seme=5)
+    m1, _ = _partita(testo, seme=5)
+    _check(m0.impronta_stato() == m1.impronta_stato(), "stessa impronta di partita")
+    r2 = _con_file(testo, prova)
+    _check(r2["text"] == testo, "idempotente")
+
+
+def test_studio_15_salvataggio_con_impronta():
+    print("[Studio 1.5 / sidecar 0.16: il salvataggio sa se la storia è cambiata]")
+    import favella_server
+    def prova(p):
+        favella_server.rpc_session_start({"path": p})
+        favella_server.rpc_session_send({"command": "prendi la lampada"})
+        sv = favella_server.rpc_session_save({})
+        uguale = favella_server.rpc_session_load({"save": sv})
+        diverso = favella_server.rpc_session_load({"save": dict(sv, source=_CORPUS_STUDIO_15.replace(
+            "La lampada è prendibile.\n", ""))})
+        return sv, uguale, diverso
+    sv, uguale, diverso = _con_file(_CORPUS_STUDIO_15, prova)
+    _check(sv["version"] == 2 and sv["fingerprint"], "il salvataggio porta l'impronta")
+    _check(uguale["ok"] and uguale["diverged"] is False and uguale["events"], "ricaricato uguale: niente avviso, con gli eventi")
+    _check(diverso["ok"] and diverso["diverged"] is True, "storia cambiata: il caricamento lo dice")
+
+
+def test_studio_15_colonne_e_uscite():
+    print("[Studio 1.5: span con le colonne, uscite di ritorno, l'ultima frase vince]")
+    from strumenti_ide import analizza_outline, analizza_regole, serializza_frase, riferimenti_entita
+    src = (
+        "La cucina è una stanza. La descrizione della cucina è \"Una cucina.\". # nota\n"
+        "Il salotto è una stanza.\nLa cantina è una stanza.\n"
+        "La cucina collega nord a il salotto.\n"
+        "La cucina collega est a il salotto.\n"
+        "La cantina collega nord a il salotto senza ritorno.\n"
+        "La torcia è una cosa. La torcia è in cucina.\n"
+        "Il giocatore comincia in cucina.\nIl giocatore comincia in cantina.\n"
+        "La sete è un contatore.\n"
+        "Invece di aspettare se la sete è almeno 3: adesso diminuisci la sete; altrimenti adesso aumenta la sete.\n"
+    )
+    def leggi(p):
+        return analizza_outline(p), analizza_regole(p), riferimenti_entita(p, None, "La torcia"), open(p, encoding="utf-8").read()
+    o, r, rif, testo = _con_file(src, leggi)
+    righe = testo.split("\n")
+    def pezzo(span):
+        return righe[span["line"] - 1][span["col"] - 1:span["endCol"] - 1]
+    cucina = next(x for x in o["rooms"] if x["id"] == "cucina")
+    _check(pezzo(cucina["descSpan"]) == 'La descrizione della cucina è "Una cucina.".',
+           "la descrizione ha le sue colonne, non tutta la riga")
+    torcia = next(x for x in o["objects"] if x["id"] == "torcia")
+    _check(pezzo(torcia["location"]["span"]) if torcia.get("location", {}).get("span") else True,
+           "la posizione della torcia ha le sue colonne")
+    _check(all("col" in i["span"] for i in rif["items"]), "anche i riferimenti per l'eliminazione")
+    salotto = next(x for x in o["rooms"] if x["id"] == "salotto")
+    ritorni = {e["direction"]: e["span"]["line"] for e in salotto["exits"]}
+    _check(ritorni.get("sud") == 4 and ritorni.get("ovest") == 5,
+           f"ogni ritorno è legato alla sua frase, non alla prima ({ritorni})")
+    usc = {(x["id"], e["direction"]): e["oneWay"] for x in o["rooms"] for e in x["exits"]}
+    _check(usc[("cantina", "nord")] is True and usc[("cucina", "nord")] is False,
+           "«senza ritorno» è quello scritto nella frase")
+    _check(o["startSpan"]["line"] == 9, "il punto di partenza è l'ultima frase (quella che vale)")
+    alt = r["rules"][0]["otherwise"]
+    _check(alt and alt.get("lead") == "adesso", "il ramo «altrimenti» ricorda il suo «adesso»")
+    spec = dict(r["rules"][0], op="rule")
+    _check(serializza_frase(spec, {"sete": "la sete"}, {})["text"] == righe[10],
+           "la regola con «altrimenti adesso» si riscrive identica")
+    for sp, atteso in (
+        ({"op": "position", "name": "Le chiavi", "prep": "in", "place": "cucina"}, "Le chiavi sono in cucina."),
+        ({"op": "alias", "name": "Le chiavi", "alias": "mazzo"}, 'Le chiavi si chiamano anche "mazzo".'),
+        ({"op": "carry_base", "value": 1}, "Il giocatore può portare 1 oggetto."),
+        ({"op": "carry_bonus", "name": "Lo zaino", "value": 1}, "Lo zaino dà 1 spazio."),
+    ):
+        _check(serializza_frase(sp).get("text") == atteso, f"accordo: {atteso}")
+
+
+def test_studio_15_comando_rigiocato():
+    print("[Studio 1.5: nel caricamento il comando rigiocato ha il suo tipo]")
+    import favella_server
+    def prova(p):
+        favella_server.rpc_session_start({"path": p})
+        favella_server.rpc_session_send({"command": "guarda"})
+        sv = favella_server.rpc_session_save({})
+        return favella_server.rpc_session_load({"save": sv})
+    res = _con_file(_CORPUS_STUDIO_15, prova)
+    _check(any(e.get("tipo") == "comando" and e.get("testo") == "guarda" for e in res["events"]),
+           "l'evento del comando è «comando», non un testo che comincia con «>»")
 
 
 # --- Test: [1.6.3] impronta cieca a relazioni/scorte + cache parser limitata ---
@@ -9979,6 +10258,16 @@ def main():
         test_studio_160_rinomina_preserva_i_costrutti,
         test_studio_160_sidecar_regge_i_costrutti,
         test_studio_160_vincibilita_sidecar,
+        # [Studio 1.5] round-trip fedele, contesto in cache, modelli nuovi
+        test_studio_15_ogni_frase_ha_il_suo_span,
+        test_studio_15_riscrittura_letterale,
+        test_studio_15_contatori_e_regole_non_si_corrompono,
+        test_studio_15_contesto_in_cache,
+        test_studio_15_modelli_nuovi,
+        test_studio_15_riordino_completo,
+        test_studio_15_salvataggio_con_impronta,
+        test_studio_15_colonne_e_uscite,
+        test_studio_15_comando_rigiocato,
     ]
     print("=" * 60)
     print("FAVELLA 1 — Suite di test del linguaggio (v1.6.3)")

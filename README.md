@@ -415,20 +415,21 @@ L'evoluzione **non riguarda più il linguaggio**, ma il suo **ecosistema**:
 
 ## ✦ Favella Studio — l'ambiente di scrittura
 
-In [`studio/`](studio/) c'è **Favella Studio 1.4.0**: l'ambiente di scrittura visuale per FAVELLA.
+In [`studio/`](studio/) c'è **Favella Studio 1.5.0**: l'ambiente di scrittura visuale per FAVELLA.
 Cinque sezioni nell'ordine in cui si scrive una storia — **Storia** (il testo), **Mondo** (stanze,
 oggetti, mappa da trascinare, **relazioni**), **Personaggi** (dialoghi), **Regole** (regole, eventi,
 stati, procedure, parole e comandi), **Prova** (la partita con i pulsanti-verbo) — più una finestra
 di gioco a parte per provare la storia come la vedrebbe chi la riceve. Il motore Python è dentro
-l'app (Studio 1.4.0 contiene il motore 1.6.0): non serve installarlo. Dalla 1.4.0 ci sono gli editor
-dedicati ai costrutti della 1.6.0 — il **pannello Relazioni**, gli oggetti contabili, le procedure,
-l'invariante di clamp e i collegamenti «senza ritorno» — e il **grafo di vincibilità**, una vista
-che dice se la storia si può davvero vincere. Si legge in tema notte o carta, anche a contrasto
-alto, e si usa tutto da tastiera.
+l'app (Studio 1.5.0 contiene il motore 1.6.3): non serve installarlo. I pannelli coprono tutte le
+frasi del linguaggio — dalla presentazione (titolo, prologo, riga di stato, messaggi) agli arrivi,
+alle battute con una condizione, al **pannello Relazioni**, agli oggetti contabili e alle procedure —
+e ogni modifica tocca solo la sua frase, riscritta come l'aveva scritta l'autore. C'è anche il
+**grafo di vincibilità**, una vista che dice se la storia si può davvero vincere. Si legge in tema
+notte o carta, anche a contrasto alto, si ingrandisce fino al 300% e si usa tutto da tastiera.
 
-- **Windows** e **Linux**: gli installer sono nella [Release «Favella Studio»](https://github.com/Pitz72/FAVELLA1/releases/tag/studio-v1.4.0).
+- **Windows** e **Linux**: gli installer sono nelle [Release di Favella Studio](https://github.com/Pitz72/FAVELLA1/releases) (quelle che cominciano con `studio-v`).
 - **macOS**: si costruisce in cinque minuti sul proprio Mac, con un comando: [`studio/BUILD-MACOS.md`](studio/BUILD-MACOS.md).
-- **La guida all'uso** (47 pagine, PDF accessibile): [`studio/guida/guida-favella-studio.pdf`](studio/guida/guida-favella-studio.pdf), anche dentro l'app.
+- **La guida all'uso** (50 pagine, PDF accessibile): [`studio/guida/guida-favella-studio.pdf`](studio/guida/guida-favella-studio.pdf), anche dentro l'app.
 - Presentazione e schermate: [favella.eu/studio](https://www.favella.eu/studio). Licenza MIT.
 
 Dettagli, architettura e istruzioni di build: [`studio/README.md`](studio/README.md).

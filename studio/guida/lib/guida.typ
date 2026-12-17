@@ -7,9 +7,9 @@
 // l'app.
 // =============================================================================
 
-#let STUDIO = "1.4.0"
-#let MOTORE = "1.6.0"
-#let EDIZIONE = "Prima edizione · ottobre 2026"
+#let STUDIO = "1.5.0"
+#let MOTORE = "1.6.3"
+#let EDIZIONE = "Seconda edizione · dicembre 2026"
 
 // Due tirature dalla stessa sorgente: il PDF per lo schermo (A4, default) e l'interno per la
 // stampa su Amazon KDP (`--input kdp=1`: 6,69×9,61″ come il Manuale di Programmazione).

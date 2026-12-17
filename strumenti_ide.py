@@ -12,16 +12,18 @@
 #   - serializza_frase: la metà in SCRITTURA (la frase .fav canonica).
 # `from compilatore import analizza_regole` continua a funzionare (import pigro).
 
+import os
 import re
+from collections import OrderedDict
 from lark import Token, Tree
 from strutture import (
-    QUI, descrizione_display,
+    QUI, descrizione_display, VariantiDescrizione,
     CondizioneAnd, CondizioneContatore, CondizioneNot, CondizioneOr, CondizionePngHa,
     CondizionePosizioneGiocatore, CondizionePosizioneOggetto, CondizionePossesso,
     CondizioneProbabilita, CondizioneProprieta, CondizioneVariabile,
     CondizioneVariabileUguali,
     ConseguenzaBuioStanza, ConseguenzaCollegamento, ConseguenzaContatore,
-    ConseguenzaFinePartita, ConseguenzaMovimentoPNG, ConseguenzaPngRiceve,
+    ConseguenzaFinePartita, ConseguenzaLimita, ConseguenzaMovimentoPNG, ConseguenzaPngRiceve,
     ConseguenzaProprieta, ConseguenzaSceltaStato, ConseguenzaSpostamento,
     ConseguenzaSpostamentoGiocatore, ConseguenzaTogliProprieta, ConseguenzaVariabile,
     ConseguenzaVariabileCopia, ConseguenzaSegnala,
@@ -30,12 +32,300 @@ from strutture import (
     REL_GIOCATORE, REL_QUALCUNO, REL_QUALCOSA, ConseguenzaProcedura,
     CondizioneScorta,
 )
-from favella_utils import normalizza_nome, _scomponi_articolo, QUADRA_APERTA, QUADRA_CHIUSA
+from favella_utils import con_preposizione, normalizza_nome, _scomponi_articolo, QUADRA_APERTA, QUADRA_CHIUSA
 from compilatore import (
     VERBI_VALIDI, costruisci_symbol_table, costruisci_parser, valida_direzioni_dichiarate,
     espandi_inclusioni, _espandi_inclusioni_seedable, analizza_file_strutturato,
     compila_mondo, normalizza_apostrofi,
 )
+
+
+# ==============================================================================
+# [Studio 1.5] IL CONTESTO D'ANALISI, CONDIVISO E IN CACHE
+# ------------------------------------------------------------------------------
+# Ogni strumento di questo modulo ha bisogno delle stesse tre cose: le
+# DIAGNOSTICHE (analizza_file_strutturato), il MONDO compilato (compila_mondo) e
+# l'ALBERO del parser con le posizioni di ogni frase. Fino a Studio 1.4 ciascuno
+# se le rifaceva da capo: dopo una modifica dai pannelli Studio rilegge sette
+# modelli, cioè la stessa storia compilata una ventina di volte (su una storia
+# grande, secondi di attesa a ogni clic).
+#
+# Ora le calcola una volta sola _contesto() e le tiene in una piccola cache, con
+# per chiave il TESTO ESPANSO della storia (gli «Includi» già risolti, dai buffer
+# non salvati se ci sono) insieme alla mappa delle righe: stessa storia, stesso
+# contesto, qualunque strumento lo chieda. Espandere gli «Includi» costa poco
+# (letture di file) e basta a sapere se la storia è cambiata.
+#
+# Il Mondo del contesto è CONDIVISO fra gli strumenti: va solo LETTO. Chi deve
+# giocarlo o cambiarlo (una partita, l'analisi di vincibilità) compila il suo con
+# compila_mondo, come prima. Il nucleo (compilatore.py) non è toccato.
+# ==============================================================================
+
+def _ha_senza_ritorno(nodo):
+    """La frase «collega» porta «senza ritorno»."""
+    return any(isinstance(c, Tree) and c.data == "senza_ritorno" for c in getattr(nodo, "children", []))
+
+
+class _Frase:
+    """Una frase di primo livello: il tipo ('def_regola', 'def_stanza'…), lo span
+    {file, line, endLine} nel sorgente ORIGINALE, il nodo dell'albero e — calcolati
+    solo quando servono — i token raggruppati per tipo. Si legge anche come
+    dizionario (f["data"], f["span"], f["tok"]), come le frasi di Studio 1.4."""
+    __slots__ = ("data", "span", "nodo", "riga", "_tok")
+
+    def __init__(self, data, span, nodo, riga):
+        self.data = data
+        self.span = span
+        self.nodo = nodo
+        self.riga = riga      # riga nel testo ESPANSO (per l'ordine fra file diversi)
+        self._tok = None
+
+    @property
+    def tok(self):
+        if self._tok is None:
+            self._tok = _tokens_per_tipo(self.nodo)
+        return self._tok
+
+    def __getitem__(self, chiave):
+        return getattr(self, chiave)
+
+    def entita(self, indice=0):
+        """L'id (nome normalizzato) dell'ENTITA all'indice dato, o None."""
+        ents = self.tok.get("ENTITA", [])
+        return normalizza_nome(str(ents[indice])) if len(ents) > indice else None
+
+
+class _Contesto:
+    """Tutto ciò che si sa di una storia in un certo momento: vedi qui sopra."""
+
+    def __init__(self, percorso, diag, mondo, albero, testo, mappa):
+        self.percorso = percorso
+        self.diag = diag
+        self.mondo = mondo            # None se la storia non compila
+        self.albero = albero          # None se le posizioni non sono disponibili
+        self.testo = testo or ""
+        self.mappa = mappa or []
+        self._frasi = None
+        self._per_tipo = None
+        self._per_entita = {}
+        self._nomi_variabili = None
+        self._luoghi = None
+
+    @property
+    def ok(self):
+        return self.mondo is not None
+
+    @property
+    def luoghi(self):
+        """{id → «sulla plancia»}: per ogni stanza (o contenitore, o supporto) il
+        modo in cui l'autore dice che una cosa è lì, preso dalla preposizione di
+        luogo che più spesso lo precede nel testo. Serve a riscrivere «il giocatore
+        è sulla plancia» come l'ha scritto lui, e non «in plancia»."""
+        if self._luoghi is None:
+            conti = {}
+            if self.albero is not None:
+                for f in self.frasi:
+                    prima = None
+                    for tok in f.nodo.scan_values(lambda v: isinstance(v, Token)):
+                        if tok.type == "ENTITA" and prima is not None and prima.type == "PREP_LUOGO":
+                            eid = normalizza_nome(str(tok))
+                            prep = str(prima).lower()
+                            nome = " ".join(str(tok).split())
+                            art, _nucleo = _scomponi_articolo(nome)
+                            if art:
+                                nome = nome[:1].lower() + nome[1:]
+                            frase = prep + ("" if prep.endswith("'") else " ") + nome
+                            per_id = conti.setdefault(eid, {})
+                            per_id[frase] = per_id.get(frase, 0) + 1
+                        prima = tok
+            # La forma più usata; a pari merito, la prima incontrata (dict ordinato).
+            self._luoghi = {eid: max(forme.items(), key=lambda kv: kv[1])[0]
+                            for eid, forme in conti.items()}
+        return self._luoghi
+
+    @property
+    def nomi_variabili(self):
+        """{id → nome come lo scrive l'autore, a metà frase}: «la sete», «i punti».
+        Il Mondo tiene stati e contatori per nome normalizzato (senza articolo); per
+        riscrivere «aumenta la sete» e non «aumenta sete» si legge l'articolo dalla
+        frase che li dichiara."""
+        if self._nomi_variabili is None:
+            nomi = {}
+            for tipo in ("def_stato", "def_contatore", "def_stato_calcolato",
+                         "def_stato_valore", "def_contatore_iniziale", "def_invariante"):
+                for f in self.di_tipo(tipo):
+                    vlist = f.tok.get("VARIABILE", [])
+                    if not vlist:
+                        continue
+                    grezzo = " ".join(str(vlist[0]).split())
+                    vid = normalizza_nome(grezzo)
+                    if vid in nomi:
+                        continue
+                    art, _nucleo = _scomponi_articolo(grezzo)
+                    if art:
+                        nomi[vid] = grezzo[:1].lower() + grezzo[1:]
+            self._nomi_variabili = nomi
+        return self._nomi_variabili
+
+    def riga_originale(self, linea_espansa):
+        """(file, riga) originali dalla mappa delle righe: una frase del testo
+        espanso può vivere in un file incluso. Fuori mappa: il file radice."""
+        if (self.mappa and isinstance(linea_espansa, int)
+                and 1 <= linea_espansa <= len(self.mappa)):
+            return self.mappa[linea_espansa - 1]
+        return self.percorso, linea_espansa
+
+    def span(self, riga, fine=None, col=None, col_fine=None):
+        """{file, line, endLine[, col, endCol]} di una frase (None se la riga è ignota).
+        [Studio 1.5] Con le colonne (1-based, la fine esclusa, il punto compreso) Studio
+        cambia SOLO la frase, anche quando sulla stessa riga ce n'è un'altra o un
+        commento: prima riscriveva la riga intera e portava via il resto."""
+        if riga is None:
+            return None
+        f_o, r_o = self.riga_originale(riga)
+        _f2, r_fine = self.riga_originale(fine) if fine is not None else (f_o, r_o)
+        span = {"file": f_o, "line": r_o, "endLine": r_fine}
+        if isinstance(col, int) and isinstance(col_fine, int):
+            span["col"] = col
+            span["endCol"] = col_fine
+        return span
+
+    @property
+    def frasi(self):
+        if self._frasi is None:
+            frasi = []
+            if self.albero is not None:
+                for nodo in self.albero.children:
+                    if not isinstance(nodo, Tree):
+                        continue
+                    meta = getattr(nodo, "meta", None)
+                    riga = getattr(meta, "line", None) if meta else None
+                    fine = getattr(meta, "end_line", riga) if meta else None
+                    col = getattr(meta, "column", None) if meta else None
+                    col_fine = getattr(meta, "end_column", None) if meta else None
+                    frasi.append(_Frase(nodo.data, self.span(riga, fine, col, col_fine), nodo, riga))
+            self._frasi = frasi
+        return self._frasi
+
+    def di_tipo(self, *tipi):
+        """Le frasi dei tipi dati, nell'ordine del testo."""
+        if self._per_tipo is None:
+            per_tipo = {}
+            for f in self.frasi:
+                per_tipo.setdefault(f.data, []).append(f)
+            self._per_tipo = per_tipo
+        if len(tipi) == 1:
+            return self._per_tipo.get(tipi[0], [])
+        scelte = [f for t in tipi for f in self._per_tipo.get(t, [])]
+        scelte.sort(key=lambda f: (f.riga is None, f.riga or 0))
+        return scelte
+
+    def per_entita(self, tipo, indice=0):
+        """{id entità → [frasi]} per le frasi di un tipo, sull'ENTITA all'indice
+        dato: l'indice che toglie i cicli «per ogni oggetto, tutte le frasi»."""
+        chiave = (tipo, indice)
+        if chiave not in self._per_entita:
+            mappa = {}
+            for f in self.di_tipo(tipo):
+                eid = f.entita(indice)
+                if eid is not None:
+                    mappa.setdefault(eid, []).append(f)
+            self._per_entita[chiave] = mappa
+        return self._per_entita[chiave]
+
+    def prima(self, tipo, id_entita, indice=0):
+        """Lo span della prima frase di quel tipo su quell'entità (None se manca)."""
+        frasi = self.per_entita(tipo, indice).get(id_entita)
+        return frasi[0].span if frasi else None
+
+    def ultima(self, tipo, id_entita, indice=0):
+        """Lo span dell'ULTIMA frase di quel tipo su quell'entità: per i valori in cui
+        vince l'ultima scritta (il motore la usa), è quella da cambiare."""
+        frasi = self.per_entita(tipo, indice).get(id_entita)
+        return frasi[-1].span if frasi else None
+
+
+_CACHE_CONTESTI: "OrderedDict" = OrderedDict()
+_CACHE_CONTESTI_MAX = 4
+
+
+def svuota_cache_contesti():
+    """Dimentica i contesti in cache (lo usano i test)."""
+    _CACHE_CONTESTI.clear()
+
+
+def _contesto(percorso_file, sorgente=None):
+    """Il contesto d'analisi della storia: dalla cache, se il testo espanso (e la
+    mappa delle righe) non è cambiato; altrimenti calcolato e messo in cache.
+    Non solleva: se qualcosa va storto restituisce un contesto senza Mondo, con le
+    diagnostiche del compilatore."""
+    chiave = None
+    testo, mappa = "", []
+    try:
+        if sorgente is not None:
+            testo, mappa, inc_errori = _espandi_inclusioni_seedable(percorso_file, sorgente)
+        else:
+            testo, mappa, inc_errori = espandi_inclusioni(percorso_file)
+        if not inc_errori:
+            chiave = (os.path.normcase(os.path.abspath(percorso_file)), testo,
+                      tuple(tuple(v) for v in mappa))
+    except Exception:
+        chiave = None
+    if chiave is not None:
+        trovato = _CACHE_CONTESTI.get(chiave)
+        if trovato is not None:
+            _CACHE_CONTESTI.move_to_end(chiave)
+            return trovato
+
+    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
+    mondo = compila_mondo(percorso_file, sorgente) if diag.get("ok") else None
+    albero = None
+    if mondo is not None:
+        try:
+            simboli = costruisci_symbol_table(testo)
+            _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
+            parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
+                                       propagate_positions=True,
+                                       verbi_multi=simboli.verbi_multi,
+                                       relazioni=simboli.relazioni, procedure=simboli.procedure)
+            albero = parser.parse(testo)
+        except Exception:
+            albero = None   # il Mondo c'è, le posizioni no: modelli senza span
+    ctx = _Contesto(percorso_file, diag, mondo, albero, testo, mappa)
+    if chiave is not None:
+        _CACHE_CONTESTI[chiave] = ctx
+        _CACHE_CONTESTI.move_to_end(chiave)
+        while len(_CACHE_CONTESTI) > _CACHE_CONTESTI_MAX:
+            _CACHE_CONTESTI.popitem(last=False)
+    return ctx
+
+
+def _con_contesto(funzione):
+    """Dà a un analizzatore pubblico f(percorso_file, sorgente=None) il contesto in
+    cache come primo argomento e, per la durata della chiamata, i nomi di stati e
+    contatori come li scrive l'autore (servono ai testi canonici)."""
+    import functools
+
+    @functools.wraps(funzione)
+    def _avvolta(percorso_file, sorgente=None):
+        ctx = _contesto(percorso_file, sorgente)
+        with _con_nomi(ctx.nomi_variabili if ctx.albero is not None else {},
+                       ctx.luoghi if ctx.albero is not None else {}):
+            return funzione(ctx)
+    return _avvolta
+
+
+def diagnostiche(percorso_file, sorgente=None):
+    """[Studio 1.5] Le diagnostiche della storia (come analizza_file_strutturato),
+    dal contesto in cache: chi compila per il pannello «Problemi» prepara anche i
+    modelli dei pannelli, e viceversa."""
+    return _contesto(percorso_file, sorgente).diag
+
+
+def mondo_in_sola_lettura(percorso_file, sorgente=None):
+    """[Studio 1.5] Il Mondo compilato del contesto in cache, o None se la storia
+    non compila. È CONDIVISO: chi lo riceve lo legge soltanto."""
+    return _contesto(percorso_file, sorgente).mondo
 
 
 # ==============================================================================
@@ -68,105 +358,110 @@ def _tokens_per_tipo(nodo):
     return per_tipo
 
 
-def analizza_outline(percorso_file, sorgente=None):
+def _vuoto_outline(errori):
+    return {"ok": False, "rooms": [], "objects": [],
+            "directions": [], "oppositeDirections": {}, "opposites": [], "startSpan": None,
+            "carryBase": None, "carryBaseSpan": None,
+            "errors": errori}
+
+
+def _forma_descrizione(frase):
+    """(condizionale?, forma) di una frase 'def_descrizione': la forma è 'singola',
+    'casuale' ('una di: …') o 'sequenza' ('in sequenza: …'). Una descrizione è
+    condizionale quando fra i suoi figli c'è un sottoalbero che non è il valore."""
+    forma, condizionale = "singola", False
+    for figlio in frase.nodo.children:
+        if not isinstance(figlio, Tree):
+            continue
+        if figlio.data in ("descr_singola", "descr_casuale", "descr_sequenza"):
+            forma = figlio.data[len("descr_"):]
+        else:
+            condizionale = True
+    return condizionale, forma
+
+
+def _descrizioni_di(ctx, mondo, entita, id_entita):
+    """Le descrizioni di una stanza o di un oggetto, come stanno nel testo:
+      (span della descrizione di BASE o None, c'è una condizionale?, la base ha
+       varianti?, elenco delle altre [{conditionText, text, variants, span}]).
+    La base è la frase SENZA «se»: è l'unica che i pannelli riscrivono, e solo se è
+    un testo semplice. Le condizionali restano frasi a sé, da cambiare nel testo."""
+    frasi = ctx.per_entita("def_descrizione").get(id_entita, [])
+    base_span, altre = None, []
+    condizionali = list(getattr(entita, "descrizioni_condizionali", []) or [])
+    k = 0
+    for f in frasi:
+        condizionale, forma = _forma_descrizione(f)
+        if not condizionale:
+            base_span = f.span          # l'ultima vince, come nel motore
+            continue
+        cond_testo, testo, varianti = "", "", forma != "singola"
+        if k < len(condizionali):
+            cond, valore = condizionali[k]
+            try:
+                cond_testo = _serializza_condizione(_cond_to_json(cond, mondo))
+            except Exception:
+                cond_testo = ""
+            testo = descrizione_display(valore)
+        k += 1
+        altre.append({"conditionText": cond_testo, "text": testo, "variants": varianti,
+                      "span": f.span})
+    varianti_base = isinstance(getattr(entita, "descrizione", None), VariantiDescrizione)
+    return base_span, bool(altre), varianti_base, altre
+
+
+@_con_contesto
+def analizza_outline(ctx):
     """[Favella Studio / Fase 6] Modello editabile di stanze e oggetti con lo span
     sorgente di ogni frase, per gli editor visuali. 'sorgente' (opzionale) compila
     il buffer live non salvato, risolvendo gli 'Includi' dal disco.
 
     Ritorna un dict serializzabile in JSON:
       {ok, rooms[], objects[], errors[]}
-    room   = {id, name, isStart, defSpan, descSpan, descConditional, description,
-              exits[{direction, to, toName, span, implicit}]}
+    room   = {id, name, isStart, defSpan, descSpan, descConditional, descVariants,
+              descExtra[], description, dark, darkSpan, properties[{name,span}],
+              exits[{direction, to, toName, span, implicit, conditional, oneWay}]}
     object = {id, name, kind, prendibile, defSpan, descSpan, descConditional,
-              description, location{id,name,prep,span}|None,
-              properties[{name,span}], aliases[{name,span}]}
+              descVariants, descExtra[], description,
+              location{id,name,prep,span,held?}|None, alsoIn[{id,name,prep,span}],
+              properties[{name,span}], aliases[{name,span}], lightSource, lightSpan,
+              scenery, scenerySpan, initialAppearance, initialAppearanceSpan,
+              countable, plural, countableSpan, quantity[]}
     Ogni 'span' = {file, line, endLine} nel sorgente ORIGINALE (rimappato dagli
     Includi: file E riga, perché in multi-file un solo numero non basta); None se
     il campo non ha una frase propria (es. l'auto-ritorno di una connessione, che
     si edita sulla frase 'collega' di origine → implicit=True, span=quello
     d'origine). Difensiva: su errore di compilazione restituisce ok=False +
-    errors; non solleva mai verso il protocollo."""
-    # 1. Verità semantica: il Mondo compilato. Se non compila, niente outline.
-    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
-    if not diag.get("ok"):
-        return {"ok": False, "rooms": [], "objects": [],
-                "directions": [], "oppositeDirections": {}, "opposites": [], "startSpan": None,
-                "carryBase": None, "carryBaseSpan": None,
-                "errors": diag.get("errors", [])}
-    mondo = compila_mondo(percorso_file, sorgente)
+    errors; non solleva mai verso il protocollo.
+
+    [Studio 1.5] 'descSpan' è la frase della descrizione di BASE (quella senza
+    «se»): le descrizioni con una condizione stanno in 'descExtra', ciascuna con la
+    sua frase; 'descVariants' dice che la base ha più varianti («una di:», «in
+    sequenza:»), che i pannelli non riscrivono. La posizione può essere anche
+    l'inventario («Il giocatore ha X.», id 'inventario') o un personaggio che tiene
+    l'oggetto («Saverio ha la moneta.», held=True)."""
+    mondo = ctx.mondo
     if mondo is None:
-        return {"ok": False, "rooms": [], "objects": [],
-                "directions": [], "oppositeDirections": {}, "opposites": [], "startSpan": None,
-                "carryBase": None, "carryBaseSpan": None,
-                "errors": diag.get("errors", [])}
+        return _vuoto_outline(ctx.diag.get("errors", []))
 
-    # 2. Posizioni: secondo parse con propagate_positions, mappa riga→(file, riga).
-    try:
-        if sorgente is not None:
-            testo, mappa_righe, _err = _espandi_inclusioni_seedable(percorso_file, sorgente)
-        else:
-            testo, mappa_righe, _err = espandi_inclusioni(percorso_file)
-        simboli = costruisci_symbol_table(testo)
-        coppie_dir, nomi_dir, _de = valida_direzioni_dichiarate(
-            simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True,
-                                   verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        tree = parser.parse(testo)
-    except Exception:
-        # Il Mondo c'è ma le posizioni no: outline senza span (editing degradato).
-        tree, mappa_righe = None, []
+    def _nome_luogo(pid):
+        if pid in mondo.stanze:
+            return mondo.stanze[pid].nome_visualizzato
+        if pid in mondo.oggetti:
+            return mondo.oggetti[pid].nome_visualizzato
+        return pid
 
-    def _riga_orig(linea_espansa):
-        """(file, riga) originali dalla source map: una frase espansa può vivere in
-        un file Incluso diverso dal radice. Per editare la frase giusta lo splicer
-        ha bisogno SIA del file SIA della riga (un solo numero non basta in
-        multi-file). Fallback al file radice se la mappa non copre la riga."""
-        if (mappa_righe and isinstance(linea_espansa, int)
-                and 1 <= linea_espansa <= len(mappa_righe)):
-            f_o, r_o = mappa_righe[linea_espansa - 1]
-            return f_o, r_o
-        return percorso_file, linea_espansa
+    def _proprieta_di(eid):
+        # Ogni 'X è PROPRIETA.' (incl. 'prendibile') con il suo span.
+        fuori = []
+        for f in ctx.per_entita("def_proprieta").get(eid, []):
+            props = f.tok.get("PROPRIETA", [])
+            if props:
+                fuori.append({"name": str(props[0]), "span": f.span})
+        return fuori
 
-    def _span(line_exp, end_exp):
-        """Ancora sorgente {file, line, endLine} di una frase (None se ignota).
-        line ed endLine sono nello stesso file (una frase non attraversa Includi)."""
-        if line_exp is None:
-            return None
-        f_o, r_o = _riga_orig(line_exp)
-        _f2, r_end = _riga_orig(end_exp) if end_exp is not None else (f_o, r_o)
-        return {"file": f_o, "line": r_o, "endLine": r_end}
-
-    # 3. Indicizza le frasi sorgente per (tipo, entità) → span e dettagli.
-    #    Una stessa entità può avere più frasi (più proprietà, più connessioni):
-    #    raccogliamo liste, non singoli valori.
-    frasi = []  # {data, span:{file,line,endLine}, tokens(per tipo)}
-    if tree is not None:
-        for nodo in tree.children:
-            if not isinstance(nodo, Tree):
-                continue
-            meta = getattr(nodo, "meta", None)
-            line = getattr(meta, "line", None) if meta else None
-            end = getattr(meta, "end_line", line) if meta else None
-            frasi.append({
-                "data": nodo.data,
-                "span": _span(line, end),
-                "tok": _tokens_per_tipo(nodo),
-            })
-
-    def _prima(data, id_entita, indice_entita=0):
-        """Span della prima frase di tipo 'data' la cui ENTITA all'indice dato
-        corrisponde a id_entita (None se assente)."""
-        for f in frasi:
-            if f["data"] != data:
-                continue
-            ents = f["tok"].get("ENTITA", [])
-            if len(ents) > indice_entita and _norm_token(ents[indice_entita]) == id_entita:
-                return f["span"]
-        return None
-
-    # 4. STANZE.
+    # STANZE. Le connessioni si indicizzano per stanza d'origine.
+    connessioni = ctx.per_entita("def_connessione")
     start = mondo.posizione_iniziale if mondo.posizione_iniziale in mondo.stanze \
         else next(iter(mondo.stanze), None)
     rooms = []
@@ -176,35 +471,40 @@ def analizza_outline(percorso_file, sorgente=None):
         # frase propria → implicit, ancorata alla connessione d'origine.
         exits = []
         for direzione, dest in getattr(st, "uscite", {}).items():
-            span, implicit = None, True
-            for f in frasi:
-                if f["data"] != "def_connessione":
-                    continue
-                ents = f["tok"].get("ENTITA", [])
-                dirs = f["tok"].get("DIREZIONE", [])
-                if len(ents) >= 2 and dirs and _norm_token(ents[0]) == rid:
+            span, implicit, frase_esplicita = None, True, None
+            # L'ultima frase che la dichiara: è quella che vale per il motore.
+            for f in connessioni.get(rid, []):
+                ents = f.tok.get("ENTITA", [])
+                dirs = f.tok.get("DIREZIONE", [])
+                if len(ents) >= 2 and dirs:
                     forma = str(dirs[0]).lower()
                     if mondo.direzione_canonica(forma) == direzione \
                             and _norm_token(ents[1]) == dest:
-                        span, implicit = f["span"], False
-                        break
-            if span is None:
-                # Origine dell'auto-ritorno: la connessione inversa (dest→rid).
-                for f in frasi:
-                    if f["data"] != "def_connessione":
-                        continue
-                    ents = f["tok"].get("ENTITA", [])
-                    if len(ents) >= 2 and _norm_token(ents[0]) == dest \
-                            and _norm_token(ents[1]) == rid:
-                        span = f["span"]
-                        break
-            # [1.6.0 / Q2] 'senza ritorno': un'uscita esplicita la cui direzione HA
-            # un'opposta, ma la destinazione non torna indietro di lì. (Un'uscita
-            # implicita è essa stessa l'auto-ritorno, quindi mai 'senza ritorno'.)
+                        span, implicit, frase_esplicita = f.span, False, f
             opposta = mondo.opposta_di(direzione)
-            one_way = bool(opposta) and not implicit and \
-                mondo.stanze.get(dest) is not None and \
-                mondo.stanze[dest].uscite.get(opposta) != rid
+            if span is None:
+                # Origine dell'auto-ritorno: la connessione inversa (dest→rid) NELLA
+                # DIREZIONE OPPOSTA, e non a senso unico. [Studio 1.5] Prima bastava che
+                # le due stanze fossero collegate: con due collegamenti fra le stesse
+                # stanze il ritorno si ancorava alla frase sbagliata.
+                for f in connessioni.get(dest, []):
+                    ents = f.tok.get("ENTITA", [])
+                    dirs = f.tok.get("DIREZIONE", [])
+                    if len(ents) >= 2 and dirs and _norm_token(ents[1]) == rid \
+                            and opposta and mondo.direzione_canonica(str(dirs[0]).lower()) == opposta \
+                            and not _ha_senza_ritorno(f.nodo):
+                        span = f.span
+                # Nessuna frase opposta: la prima che le collega (come prima).
+                if span is None:
+                    for f in connessioni.get(dest, []):
+                        ents = f.tok.get("ENTITA", [])
+                        if len(ents) >= 2 and _norm_token(ents[1]) == rid:
+                            span = f.span
+                            break
+            # [Studio 1.5] «senza ritorno» è quel che c'è SCRITTO nella frase. Prima si
+            # deduceva dal mondo («la destinazione non torna di qui»), e un'uscita
+            # qualunque, cambiata dal pannello, si trovava «senza ritorno» in coda.
+            one_way = frase_esplicita is not None and _ha_senza_ritorno(frase_esplicita.nodo)
             exits.append({
                 "direction": direzione,
                 # [1.5.0 / C13] L'uscita vale solo mentre una condizione è vera.
@@ -215,18 +515,27 @@ def analizza_outline(percorso_file, sorgente=None):
                 "implicit": implicit,
                 "oneWay": one_way,
             })
+        desc_span, desc_cond, desc_var, desc_altre = _descrizioni_di(ctx, mondo, st, rid)
+        proprieta = _proprieta_di(rid)
+        # [0.24.0 / A4] 'La cantina è buia.': la frase che la rende buia, se c'è.
+        buia_span = next((p["span"] for p in proprieta if str(p["name"]).lower().startswith("bui")), None)
         rooms.append({
             "id": rid,
             "name": st.nome_visualizzato,
             "isStart": rid == start,
-            "defSpan": _prima("def_stanza", rid),
-            "descSpan": _prima("def_descrizione", rid),
-            "descConditional": _ha_descr_condizionale(frasi, rid),
+            "defSpan": ctx.prima("def_stanza", rid),
+            "descSpan": desc_span,
+            "descConditional": desc_cond,
+            "descVariants": desc_var,
+            "descExtra": desc_altre,
             "description": descrizione_display(st.descrizione),
+            "dark": bool(getattr(st, "buia", False)),
+            "darkSpan": buia_span,
+            "properties": proprieta,
             "exits": exits,
         })
 
-    # 5. OGGETTI.
+    # OGGETTI.
     def _kind(o):
         if getattr(o, "is_personaggio", False):
             return "personaggio"
@@ -246,116 +555,114 @@ def analizza_outline(percorso_file, sorgente=None):
     # che risolviamo al canonico via mondo.plurali; il valore lo dà il modello
     # (quantita_in, che regge anche i numeri in lettere), lo span viene dalla frase.
     plurali = getattr(mondo, "plurali", {})
+
     def _canonico(tok_ent):
         nid = _norm_token(tok_ent)
         return plurali.get(nid, nid)
+
     stock_per_oid = {}
-    for f in frasi:
-        if f["data"] == "def_giocatore_scorta":
-            ents = f["tok"].get("ENTITA", [])
-            if not ents:
-                continue
-            oc = _canonico(ents[0])
-            stock_per_oid.setdefault(oc, []).append({
-                "placeId": "inventario", "placeName": "Inventario", "prep": None,
-                "n": mondo.quantita_in(oc, "inventario") if hasattr(mondo, "quantita_in") else 0,
-                "span": f["span"]})
-        elif f["data"] == "def_scorta_luogo":
-            ents = f["tok"].get("ENTITA", [])
-            if len(ents) < 2:
-                continue
-            oc = _canonico(ents[0])
-            place = _norm_token(ents[1])
-            pname = (mondo.stanze[place].nome_visualizzato if place in mondo.stanze
-                     else mondo.oggetti[place].nome_visualizzato if place in mondo.oggetti
-                     else place)
-            preps = f["tok"].get("PREP_LUOGO", [])
-            stock_per_oid.setdefault(oc, []).append({
-                "placeId": place, "placeName": pname,
-                "prep": str(preps[0]) if preps else None,
-                "n": mondo.quantita_in(oc, place) if hasattr(mondo, "quantita_in") else 0,
-                "span": f["span"]})
+    for f in ctx.di_tipo("def_giocatore_scorta"):
+        ents = f.tok.get("ENTITA", [])
+        if not ents:
+            continue
+        oc = _canonico(ents[0])
+        stock_per_oid.setdefault(oc, []).append({
+            "placeId": "inventario", "placeName": "Inventario", "prep": None,
+            "n": mondo.quantita_in(oc, "inventario") if hasattr(mondo, "quantita_in") else 0,
+            "span": f.span})
+    for f in ctx.di_tipo("def_scorta_luogo"):
+        ents = f.tok.get("ENTITA", [])
+        if len(ents) < 2:
+            continue
+        oc = _canonico(ents[0])
+        place = _norm_token(ents[1])
+        preps = f.tok.get("PREP_LUOGO", [])
+        stock_per_oid.setdefault(oc, []).append({
+            "placeId": place, "placeName": _nome_luogo(place),
+            "prep": str(preps[0]) if preps else None,
+            "n": mondo.quantita_in(oc, place) if hasattr(mondo, "quantita_in") else 0,
+            "span": f.span})
+
+    posizioni = ctx.per_entita("def_posizione")
+    in_inventario = ctx.per_entita("def_giocatore_inventario")
+    tenuti = ctx.per_entita("def_png_ha", 1)      # {oggetto → frasi 'PNG ha oggetto'}
+    alias_di = ctx.per_entita("def_alias")
+    anche_in = ctx.per_entita("def_anche_in")
 
     objects = []
     for oid, o in mondo.oggetti.items():
         kind = _kind(o)
-        # Proprietà: ogni 'X è PROPRIETA.' (incl. 'prendibile') con il suo span.
-        properties = []
-        for f in frasi:
-            if f["data"] != "def_proprieta":
-                continue
-            ents = f["tok"].get("ENTITA", [])
-            props = f["tok"].get("PROPRIETA", [])
-            if ents and props and _norm_token(ents[0]) == oid:
-                properties.append({"name": str(props[0]), "span": f["span"]})
         # Alias dichiarati per questo oggetto.
         aliases = []
-        for f in frasi:
-            if f["data"] != "def_alias":
-                continue
-            ents = f["tok"].get("ENTITA", [])
-            quotati = f["tok"].get("TESTO_QUOTATO", [])
-            if ents and quotati and _norm_token(ents[0]) == oid:
-                # [1.5.0 / L12] Più nomi nella stessa frase: tutti, con lo stesso span.
-                for q in quotati:
-                    aliases.append({"name": _spoglia_quotato(str(q)), "span": f["span"]})
-        # Posizione: 'X è PREP_LUOGO Y.' (ENTITA[0]=oggetto, ENTITA[1]=luogo).
+        for f in alias_di.get(oid, []):
+            # [1.5.0 / L12] Più nomi nella stessa frase: tutti, con lo stesso span.
+            for q in f.tok.get("TESTO_QUOTATO", []):
+                aliases.append({"name": _spoglia_quotato(str(q)), "span": f.span})
+        # Posizione: 'X è PREP_LUOGO Y.' (ENTITA[0]=oggetto, ENTITA[1]=luogo); oppure
+        # 'Il giocatore ha X.' (parte nell'inventario); oppure 'PNG ha X.' (lo tiene).
         location = None
-        pos = getattr(o, "posizione", None)
-        if pos and pos not in (None, "inventario"):
-            span = None
-            prep = None
-            for f in frasi:
-                if f["data"] != "def_posizione":
-                    continue
-                ents = f["tok"].get("ENTITA", [])
-                if len(ents) >= 2 and _norm_token(ents[0]) == oid:
-                    span = f["span"]
-                    preps = f["tok"].get("PREP_LUOGO", [])
-                    prep = str(preps[0]) if preps else None
-                    break
-            nome_luogo = (mondo.stanze[pos].nome_visualizzato if pos in mondo.stanze
-                          else mondo.oggetti[pos].nome_visualizzato if pos in mondo.oggetti
-                          else pos)
-            location = {"id": pos, "name": nome_luogo, "prep": prep, "span": span}
-        # [Livello 7] Bonus di capacità: 'X dà N spazi.' (0 = nessuno).
-        carry_bonus_span = None
-        for f in frasi:
-            if f["data"] != "def_capacita_oggetto":
-                continue
-            ents = f["tok"].get("ENTITA", [])
-            if ents and _norm_token(ents[0]) == oid:
-                carry_bonus_span = f["span"]
-                break
+        frase_pos = next((f for f in posizioni.get(oid, []) if len(f.tok.get("ENTITA", [])) >= 2), None)
+        if frase_pos is not None:
+            luogo = _norm_token(frase_pos.tok["ENTITA"][1])
+            preps = frase_pos.tok.get("PREP_LUOGO", [])
+            location = {"id": luogo, "name": _nome_luogo(luogo),
+                        "prep": str(preps[0]) if preps else None, "span": frase_pos.span}
+        elif in_inventario.get(oid):
+            location = {"id": "inventario", "name": "Inventario", "prep": None,
+                        "span": in_inventario[oid][0].span}
+        elif tenuti.get(oid):
+            png = tenuti[oid][0].entita(0)
+            location = {"id": png, "name": _nome_luogo(png), "prep": None,
+                        "span": tenuti[oid][0].span, "held": True}
+        else:
+            pos = getattr(o, "posizione", None)
+            if pos and pos != "inventario":
+                location = {"id": pos, "name": _nome_luogo(pos), "prep": None, "span": None}
+        # [1.3.0 / M-8] 'X è anche in Y.': presente in più stanze.
+        presenze = []
+        for f in anche_in.get(oid, []):
+            ents = f.tok.get("ENTITA", [])
+            if len(ents) >= 2:
+                luogo = _norm_token(ents[1])
+                preps = f.tok.get("PREP_LUOGO", [])
+                presenze.append({"id": luogo, "name": _nome_luogo(luogo),
+                                 "prep": str(preps[0]) if preps else None, "span": f.span})
         # [1.6.0 / B1] Un contabile si dichiara con 'def_contabile' (non 'def_oggetto'):
         # se non c'è una definizione «è una cosa» separata, lo span di definizione è
         # quello della frase contabile (così «cambia tipo» la riscrive invece di
         # appenderne una doppia — la Fase 1 lasciava defSpan a None).
-        countable_span = _prima("def_contabile", oid)
-        def_span = _prima(_DEF_PER_KIND[kind], oid)
+        countable_span = ctx.prima("def_contabile", oid)
+        def_span = ctx.prima(_DEF_PER_KIND[kind], oid)
         if def_span is None and countable_span is not None:
             def_span = countable_span
+        desc_span, desc_cond, desc_var, desc_altre = _descrizioni_di(ctx, mondo, o, oid)
         objects.append({
             "id": oid,
             "name": o.nome_visualizzato,
             "kind": kind,
             "prendibile": getattr(o, "prendibile", False),
             "carryBonus": getattr(o, "bonus_capacita", 0),
-            "carryBonusSpan": carry_bonus_span,
+            # [Livello 7] Bonus di capacità: 'X dà N spazi.' (0 = nessuno).
+            "carryBonusSpan": ctx.ultima("def_capacita_oggetto", oid),
             "defSpan": def_span,
-            "descSpan": _prima("def_descrizione", oid),
-            "descConditional": _ha_descr_condizionale(frasi, oid),
+            "descSpan": desc_span,
+            "descConditional": desc_cond,
+            "descVariants": desc_var,
+            "descExtra": desc_altre,
             "description": descrizione_display(o.descrizione),
             # [1.1.0] posto iniziale (None se non dichiarato) e la sua frase.
             "initialAppearance": getattr(o, "posto", None),
-            "initialAppearanceSpan": _prima("def_posto", oid),
+            "initialAppearanceSpan": ctx.ultima("def_posto", oid),
             "location": location,
-            "properties": properties,
+            "alsoIn": presenze,
+            "properties": _proprieta_di(oid),
             "aliases": aliases,
-            # [1.6.0 / B1] Contabile + plurale dichiarato (None se non contabile):
-            # informazione in sola lettura, così il modello dell'outline è completo
-            # come il menu di analizza_regole. La frase 'def_contabile' che lo
-            # dichiara resta intatta nel buffer (l'editor oggetti non la riscrive).
+            # [0.24.0 / A4] 'La torcia illumina.' e [1.3.0 / M-8] 'X è di scena.'.
+            "lightSource": bool(getattr(o, "illumina", False)),
+            "lightSpan": ctx.prima("def_illumina", oid),
+            "scenery": bool(getattr(o, "di_scena", False)),
+            "scenerySpan": ctx.prima("def_di_scena", oid),
+            # [1.6.0 / B1] Contabile + plurale dichiarato (None se non contabile).
             "countable": bool(getattr(o, "contabile", False)),
             "plural": getattr(o, "plurale", None),
             "countableSpan": countable_span,
@@ -385,13 +692,13 @@ def analizza_outline(percorso_file, sorgente=None):
 
     # Span della frase di partenza ('Il giocatore comincia in X.'), se presente:
     # permette all'editor stanze di SOSTITUIRLA (non accumularne di nuove).
-    start_span = next((f["span"] for f in frasi if f["data"] == "def_giocatore"), None)
+    # L'ultima frase vince, per il motore: è quella da cambiare.
+    start_span = next((f.span for f in reversed(ctx.di_tipo("def_giocatore"))), None)
 
     # [Livello 7] Capacità di trasporto BASE del giocatore ('Il giocatore può
     # portare N oggetti.'). None = illimitata (default storico).
     carry_base = getattr(mondo, "capacita_base", None)
-    carry_base_span = next(
-        (f["span"] for f in frasi if f["data"] == "def_giocatore_capacita"), None)
+    carry_base_span = next((f.span for f in reversed(ctx.di_tipo("def_giocatore_capacita"))), None)
 
     # [Studio 1.1] Per ogni direzione la sua opposta (nord↔sud, est↔ovest, le
     # personalizzate in coppia): serve a riscrivere il ritorno di un'uscita quando
@@ -404,23 +711,6 @@ def analizza_outline(percorso_file, sorgente=None):
             "startSpan": start_span,
             "carryBase": carry_base, "carryBaseSpan": carry_base_span,
             "errors": []}
-
-
-def _ha_descr_condizionale(frasi, id_entita) -> bool:
-    """True se l'entità ha almeno una descrizione CONDIZIONALE (clausola 'se'):
-    rilevata dalla presenza di un sottoalbero condizione nella frase def_descrizione.
-    Round-trip prudente: l'IDE non riscrive le descrizioni condizionali in v1."""
-    for f in frasi:
-        if f["data"] != "def_descrizione":
-            continue
-        ents = f["tok"].get("ENTITA", [])
-        if ents and _norm_token(ents[0]) == id_entita:
-            # Una descrizione condizionale cita almeno un'altra ENTITA/VARIABILE
-            # nella condizione, oppure un PROPRIETA/NUMERO di confronto.
-            if (len(ents) > 1 or f["tok"].get("VARIABILE")
-                    or f["tok"].get("NUMERO")):
-                return True
-    return False
 
 
 def _spoglia_quotato(s: str) -> str:
@@ -676,7 +966,12 @@ def _conseq_to_json(c, mondo):
                 "adjacent": bool(c.adiacente),
                 "dest": c.destinazione,
                 "destName": _nome_stanza(mondo, c.destinazione) if c.destinazione else None}
+    if isinstance(c, ConseguenzaLimita):
+        # [1.3.0 / M-7] 'la forza resta fra 0 e 10' (la conseguenza, non l'invariante).
+        return {"op": "limit", "name": c.nome,
+                "min": _operando_to_json(c.minimo), "max": _operando_to_json(c.massimo)}
     if isinstance(c, ConseguenzaContatore):
+        # 'mode': aumenta | diminuisci | diventa | moltiplica | dividi | modulo.
         return {"op": "count", "name": c.nome, "mode": c.modo, "value": _operando_to_json(c.valore)}
     if isinstance(c, ConseguenzaProcedura):
         # [1.6.0 / C1] 'esegui "far passare la notte"'.
@@ -727,134 +1022,219 @@ def _conseq_to_json(c, mondo):
     return {"op": "unknown"}
 
 
-def analizza_regole(percorso_file, sorgente=None):
-    """[Favella Studio / Fase 6c] Modello editabile di REGOLE ed EVENTI con lo span
-    sorgente di ogni frase. Ritorna:
-      {ok, rules[], events[], menu{verbs,objects,rooms,directions,states,counters},
-       errors[]}
-    rule  = {span, verb, target|None{kind:'object'|'direction', id, name, prep,
-             secondaryId, secondaryName}, condition|None, response, consequences[]}
-    event = {span, mode:'al'|'ogni', n, response, consequences[]}
-    condition/consequence = JSON ricorsivo (vedi _cond_to_json/_conseq_to_json).
-    Difensiva: su errore restituisce ok=False + errors, non solleva."""
-    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
-    vuoto_menu = {"verbs": [], "objects": [], "rooms": [],
-                  "directions": [], "states": [], "counters": [], "relations": [],
-                  "procedures": []}
-    if not diag.get("ok"):
-        return {"ok": False, "rules": [], "events": [], "demons": [], "menu": vuoto_menu,
-                "errors": diag.get("errors", [])}
-    mondo = compila_mondo(percorso_file, sorgente)
-    if mondo is None:
-        return {"ok": False, "rules": [], "events": [], "demons": [], "menu": vuoto_menu,
-                "errors": diag.get("errors", [])}
-
-    # Span: secondo parse posizionato (come analizza_outline).
+def _annota_condizione(j):
+    """[Studio 1.5] Aggiunge a ogni nodo di una condizione JSON il campo 'text':
+    la frase .fav canonica di quel pezzo. I pannelli lo mostrano per le forme che
+    non hanno un loro controllo (così niente resta «…»), e chi lo riscrive lo
+    ignora: fa fede la struttura."""
+    if not isinstance(j, dict):
+        return j
+    if j.get("op") == "not":
+        _annota_condizione(j.get("term"))
+    elif j.get("op") in ("and", "or"):
+        for t in j.get("terms", []):
+            _annota_condizione(t)
     try:
-        if sorgente is not None:
-            testo, mappa_righe, _err = _espandi_inclusioni_seedable(percorso_file, sorgente)
-        else:
-            testo, mappa_righe, _err = espandi_inclusioni(percorso_file)
-        simboli = costruisci_symbol_table(testo)
-        _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True,
-                                   verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        tree = parser.parse(testo)
+        j["text"] = _serializza_condizione(j)
     except Exception:
-        tree, mappa_righe = None, []
+        j["text"] = ""
+    return j
 
-    def _riga_orig(linea_espansa):
-        if (mappa_righe and isinstance(linea_espansa, int)
-                and 1 <= linea_espansa <= len(mappa_righe)):
-            return mappa_righe[linea_espansa - 1]
-        return percorso_file, linea_espansa
 
-    def _span(line_exp, end_exp):
-        if line_exp is None:
+def _annota_conseguenza(j):
+    """Come _annota_condizione, per una conseguenza."""
+    if isinstance(j, dict):
+        try:
+            j["text"] = _serializza_conseguenza(j)
+        except Exception:
+            j["text"] = ""
+    return j
+
+
+def _cond_json(c, mondo):
+    """Condizione → JSON con i testi (None resta None)."""
+    return _annota_condizione(_cond_to_json(c, mondo))
+
+
+def _conseguenze_json(conseguenze, mondo):
+    """Lista di conseguenze → JSON con i testi."""
+    return [_annota_conseguenza(_conseq_to_json(c, mondo)) for c in (conseguenze or [])]
+
+
+def _abbina(frasi, n_oggetti, per_contenuto):
+    """Lo span di ciascuno di n oggetti del Mondo (regole, eventi, demoni…) fra le
+    frasi di quel tipo. Il compilatore li crea nell'ORDINE del testo: se le frasi
+    sono tante quanti gli oggetti, l'i-esima frase è l'i-esimo oggetto — senza
+    guardare che cosa dicono (fino a Studio 1.4 si confrontavano verbo e risposta,
+    e restavano senza span le regole su un comando di più parole, quelle senza
+    «dire», gli eventi «ogni due turni»…). Se i conti non tornano (una frase che il
+    compilatore ha scartato con un avviso) si ripiega sul confronto per contenuto.
+    Ritorna la lista delle frasi (o None) parallela agli oggetti."""
+    if len(frasi) == n_oggetti:
+        return list(frasi)
+    return per_contenuto()
+
+
+def _menu_logica(mondo, testo, rules=(), events=(), demons=(), opzioni=()):
+    """Il menu per i costruttori di condizioni e conseguenze (regole e dialoghi):
+    oggetti, stanze, direzioni, stati, contatori, valori degli stati, relazioni,
+    procedure. Uno solo, così Regole e Dialoghi offrono le stesse cose."""
+    states, counters = [], []
+    for nome in mondo.variabili:
+        (counters if _kind_variabile(mondo, nome) == "contatore" else states).append(nome)
+
+    # [Stati] Valori ammessi per ogni stato: OSSERVATI (valore iniziale + valori
+    # citati in condizioni/conseguenze) ∪ DICHIARATI (commento '# valori di X: …').
+    valori_acc = {}
+    for nome in states:
+        iniziale = mondo.variabili.get(nome)
+        if isinstance(iniziale, str) and iniziale:
+            valori_acc.setdefault(nome, set()).add(iniziale)
+    for r in rules:
+        _raccogli_valori_cond(r.get("condition"), valori_acc)
+        _raccogli_valori_conseq(r.get("consequences"), valori_acc)
+        if r.get("otherwise"):
+            _raccogli_valori_conseq(r["otherwise"].get("consequences"), valori_acc)
+    for e in events:
+        _raccogli_valori_conseq(e.get("consequences"), valori_acc)
+    for d in demons:
+        _raccogli_valori_cond(d.get("condition"), valori_acc)
+        _raccogli_valori_conseq(d.get("consequences"), valori_acc)
+    for o in opzioni:
+        _raccogli_valori_cond(o.get("condition"), valori_acc)
+        _raccogli_valori_conseq(o.get("consequences"), valori_acc)
+    set_states = set(states)
+    for nome_grezzo, valori_c, _linea in _valori_commento(testo):
+        nid = normalizza_nome(nome_grezzo)
+        if nid in set_states:
+            valori_acc.setdefault(nid, set()).update(valori_c)
+    # Gli stati calcolati si leggono come gli altri: valgono nelle condizioni.
+    calcolati = []
+    for nome, clausole in (getattr(mondo, "stati_calcolati", None) or {}).items():
+        calcolati.append(nome)
+        valori_acc.setdefault(nome, set()).update(v for (v, _c) in clausole if v)
+
+    return {
+        "verbs": sorted(VERBI_VALIDI),
+        # [Studio 1.5] I comandi dichiarati dall'autore ('"lancia" è un comando.'):
+        # il motore li accetta nelle regole come i suoi.
+        "authorVerbs": sorted(getattr(mondo, "verbi_personalizzati", None) or []),
+        "intransitiveVerbs": sorted(getattr(mondo, "verbi_intransitivi", None) or []),
+        "objects": [{"id": oid, "name": o.nome_visualizzato,
+                     "kind": ("personaggio" if getattr(o, "is_personaggio", False)
+                              else "contenitore" if getattr(o, "is_contenitore", False)
+                              else "supporto" if getattr(o, "is_supporto", False)
+                              else "oggetto"),
+                     # [1.6.0 / B1] Contabile + plurale dichiarato (None se non contabile).
+                     "countable": bool(getattr(o, "contabile", False)),
+                     "plural": getattr(o, "plurale", None)}
+                    for oid, o in mondo.oggetti.items()],
+        "rooms": [{"id": rid, "name": st.nome_visualizzato} for rid, st in mondo.stanze.items()],
+        "directions": sorted(set(getattr(mondo, "direzioni", {}).values())),
+        "states": sorted(states),
+        "counters": sorted(counters),
+        "computedStates": sorted(calcolati),
+        # [Studio 1.5] id → nome con l'articolo («la sete»), per mostrarlo e riscriverlo.
+        "variableNames": dict(_NOMI_VARIABILI),
+        "stateValues": {nome: sorted(valori_acc.get(nome, set())) for nome in states + calcolati},
+        # [1.6.0 / B3] Relazioni dichiarate, per i costruttori di regole/fatti.
+        "relations": [
+            {"name": nome, "locution": rel.locuzione, "arity": rel.arieta,
+             "reciprocal": bool(rel.reciproca), "prep": getattr(rel, "prep", None),
+             "base": _rel_info_json(mondo, nome)["base"]}
+            for nome, rel in sorted(getattr(mondo, "relazioni", {}).items())
+        ],
+        # [1.6.0 / C1] Le procedure nominate (nomi), per il costruttore di regole.
+        "procedures": sorted(getattr(mondo, "procedure", {}).keys()),
+    }
+
+
+def _menu_vuoto():
+    return {"verbs": [], "authorVerbs": [], "intransitiveVerbs": [], "objects": [], "rooms": [],
+            "directions": [], "states": [], "counters": [], "computedStates": [],
+            "variableNames": {}, "stateValues": {}, "relations": [], "procedures": []}
+
+
+_RE_DIVENTA_VERA = re.compile(r"\bdiventa\s+vera\b", re.IGNORECASE)
+
+
+def _testo_frase(ctx, frase):
+    """Il testo sorgente di una frase (dal testo espanso), fino ai due punti che
+    aprono l'esito: basta a leggerne le parole facoltative."""
+    if frase.riga is None:
+        return ""
+    righe = ctx.testo.split("\n")
+    meta = getattr(frase.nodo, "meta", None)
+    fine = getattr(meta, "end_line", frase.riga) or frase.riga
+    testo = "\n".join(righe[frase.riga - 1:fine])
+    # Solo la testa: «diventa vera» potrebbe comparire in un testo fra virgolette.
+    return testo.split('"', 1)[0]
+
+
+_RE_ATTACCO_ADESSO = re.compile(r":\s*(e\s+adesso|adesso)\s+\S", re.IGNORECASE)
+
+
+def _attacco(ctx, frase):
+    """«adesso» / «e adesso» davanti alla prima conseguenza di una frase senza «dire»
+    (facoltativo nel linguaggio): None se non c'è. Si riscrive com'era."""
+    if frase is None:
+        return None
+    m = _RE_ATTACCO_ADESSO.search(_testo_frase(ctx, frase))
+    return " ".join(m.group(1).lower().split()) if m else None
+
+
+_RE_ATTACCO_ALTRIMENTI = re.compile(r"altrimenti\s*:?\s*(e\s+adesso|adesso)\s+\S", re.IGNORECASE)
+
+
+def _attacco_altrimenti(ctx, frase):
+    """«adesso» davanti alla prima conseguenza del ramo «altrimenti», se c'è."""
+    if frase is None:
+        return None
+    testo = re.sub(r'"(?:\\.|[^"\\])*"', '""', _testo_frase(ctx, frase))
+    m = _RE_ATTACCO_ALTRIMENTI.search(testo)
+    return " ".join(m.group(1).lower().split()) if m else None
+
+
+def _numero_di(frase):
+    """Il primo numero di una frase (in cifre o in lettere), o None."""
+    numeri = frase.tok.get("NUMERO", [])
+    if numeri:
+        try:
+            return int(str(numeri[0]))
+        except ValueError:
             return None
-        f_o, r_o = _riga_orig(line_exp)
-        _f2, r_end = _riga_orig(end_exp) if end_exp is not None else (f_o, r_o)
-        return {"file": f_o, "line": r_o, "endLine": r_end}
+    return None
 
-    # Indicizza le frasi-regola/evento con il loro span e i token utili al match.
-    frasi_regola = []   # {span, verbo, risposta}
-    frasi_evento = []   # {span, tipo, n, risposta}
-    frasi_demone = []   # {span, mode, risposta}
-    span_procedura = {}  # [1.6.0 / C1] nome procedura normalizzato -> span (ultima vince)
-    if tree is not None:
-        for nodo in tree.children:
-            if not isinstance(nodo, Tree):
-                continue
-            meta = getattr(nodo, "meta", None)
-            line = getattr(meta, "line", None) if meta else None
-            end = getattr(meta, "end_line", line) if meta else None
-            span = _span(line, end)
-            tok = _tokens_per_tipo(nodo)
-            if nodo.data == "def_procedura":
-                # Nome normalizzato come nel compilatore (apostrofi, minuscole, spazi).
-                quotati = tok.get("TESTO_QUOTATO", [])
-                if quotati:
-                    nome_p = " ".join(normalizza_apostrofi(_spoglia_quotato(str(quotati[0]))).lower().split())
-                    if nome_p:
-                        span_procedura[nome_p] = span
-                continue
-            if nodo.data == "def_regola":
-                verbi = tok.get("VERBO", [])
-                quotati = tok.get("TESTO_QUOTATO", [])
-                frasi_regola.append({
-                    "span": span,
-                    "verbo": str(verbi[0]).lower() if verbi else None,
-                    "risposta": _spoglia_quotato(str(quotati[0])) if quotati else None,
-                })
-            elif nodo.data in ("evento_al", "evento_ogni"):
-                numeri = tok.get("NUMERO", [])
-                quotati = tok.get("TESTO_QUOTATO", [])
-                frasi_evento.append({
-                    "span": span,
-                    "tipo": "al" if nodo.data == "evento_al" else "ogni",
-                    "n": int(str(numeri[0])) if numeri else None,
-                    "risposta": _spoglia_quotato(str(quotati[0])) if quotati else None,
-                })
-            elif nodo.data in ("demone_ogni", "demone_quando", "demone_dopo"):
-                quotati = tok.get("TESTO_QUOTATO", [])
-                frasi_demone.append({
-                    "span": span,
-                    "mode": {"demone_ogni": "ogni", "demone_quando": "quando"}.get(nodo.data, "dopo"),
-                    "risposta": _spoglia_quotato(str(quotati[0])) if quotati else None,
-                })
 
-    def _span_regola(verbo, risposta, usate):
-        for i, f in enumerate(frasi_regola):
-            if i in usate:
-                continue
-            if f["verbo"] == verbo and f["risposta"] == risposta:
-                usate.add(i)
-                return f["span"]
-        return None
+def _primo_quotato(frase):
+    quotati = frase.tok.get("TESTO_QUOTATO", [])
+    return _spoglia_quotato(str(quotati[0])) if quotati else None
 
-    def _span_evento(tipo, n, risposta, usate):
-        for i, f in enumerate(frasi_evento):
-            if i in usate:
-                continue
-            if f["tipo"] == tipo and f["n"] == n and f["risposta"] == risposta:
-                usate.add(i)
-                return f["span"]
-        return None
 
-    def _span_demone(mode, risposta, usate):
-        for i, f in enumerate(frasi_demone):
-            if i in usate:
-                continue
-            if f["mode"] == mode and f["risposta"] == risposta:
-                usate.add(i)
-                return f["span"]
-        return None
+@_con_contesto
+def analizza_regole(ctx):
+    """[Favella Studio / Fase 6c] Modello editabile di REGOLE, EVENTI, DEMONI,
+    ARRIVI e PROCEDURE con lo span sorgente di ogni frase. Ritorna:
+      {ok, rules[], events[], demons[], arrivals[], procedures[], menu{…}, errors[]}
+    rule    = {span, phase, verb, verbs[], firstTime, target|None, condition|None,
+               response, consequences[], thenSay, stops, otherwise|None}
+    event   = {span, mode:'al'|'ogni', n, response, consequences[], thenSay}
+    demon   = {span, mode:'ogni'|'quando'|'dopo', n, condition, response,
+               consequences[], firstTime, thenSay}
+    arrival = {span, room, name, firstTime, condition|None, response,
+               consequences[], thenSay}          # «Quando il giocatore entra in …»
+    condition/consequence = JSON ricorsivo (vedi _cond_to_json/_conseq_to_json), con
+    in più 'text', la frase canonica del pezzo. Una 'response' vuota vuol dire che
+    la frase non ha un «dire» (scatta in silenzio).
+    Difensiva: su errore restituisce ok=False + errors, non solleva."""
+    mondo = ctx.mondo
+    if mondo is None:
+        return {"ok": False, "rules": [], "events": [], "demons": [], "arrivals": [],
+                "procedures": [], "menu": _menu_vuoto(), "errors": ctx.diag.get("errors", [])}
 
-    # REGOLE compilate → JSON.
-    rules = []
-    usate_r = set()
+    # --- REGOLE: una frase 'def_regola' per ogni gruppo di regole (una frase su più
+    # verbi genera più regole con lo stesso 'gruppo'). --------------------------
+    regole_mondo = []
     gruppi_visti = set()
     for r in getattr(mondo, "regole", []):
         # [1.5.0 / L10] Una frase su più verbi è una regola sola per l'editor.
@@ -863,6 +1243,28 @@ def analizza_regole(percorso_file, sorgente=None):
             if gruppo in gruppi_visti:
                 continue
             gruppi_visti.add(gruppo)
+        regole_mondo.append(r)
+
+    frasi_regola = ctx.di_tipo("def_regola")
+
+    def _regole_per_contenuto():
+        usate, fuori = set(), []
+        for r in regole_mondo:
+            scelta = None
+            for i, f in enumerate(frasi_regola):
+                if i in usate:
+                    continue
+                verbi = f.tok.get("VERBO", []) or f.tok.get("VERBO_MULTI", [])
+                verbo = " ".join(str(verbi[0]).lower().split()) if verbi else None
+                if verbo == r.verbo and (_primo_quotato(f) or "") == (r.risposta or ""):
+                    usate.add(i)
+                    scelta = f
+                    break
+            fuori.append(scelta)
+        return fuori
+
+    rules = []
+    for r, frase in zip(regole_mondo, _abbina(frasi_regola, len(regole_mondo), _regole_per_contenuto)):
         target = None
         bid = getattr(r, "id_oggetto_bersaglio", None)
         if bid:
@@ -890,122 +1292,155 @@ def analizza_regole(percorso_file, sorgente=None):
                       "secondaryCategory": r.categoria_secondaria}
         altrimenti = getattr(r, "altrimenti", None)
         rules.append({
-            "span": _span_regola(r.verbo, r.risposta, usate_r),
+            "span": frase.span if frase is not None else None,
             "phase": getattr(r, "fase", "invece"),
             "verb": r.verbo,
             "target": target,
-            "condition": _cond_to_json(getattr(r, "condizione", None), mondo),
-            "response": r.risposta,
-            "consequences": [_conseq_to_json(c, mondo) for c in getattr(r, "conseguenze", [])],
-            "otherwise": ({"response": altrimenti[0],
-                           "consequences": [_conseq_to_json(c, mondo) for c in altrimenti[1]],
+            "condition": _cond_json(getattr(r, "condizione", None), mondo),
+            "response": r.risposta or "",
+            "consequences": _conseguenze_json(getattr(r, "conseguenze", []), mondo),
+            "otherwise": ({"response": altrimenti[0] or "",
+                           "consequences": _conseguenze_json(altrimenti[1], mondo),
                            "thenSay": getattr(r, "poi_dire_altrimenti", None),
-                           "stops": bool(getattr(r, "basta_altrimenti", False))}
+                           "stops": bool(getattr(r, "basta_altrimenti", False)),
+                           "lead": _attacco_altrimenti(ctx, frase)}
                           if altrimenti else None),
             # [1.5.0] Le frasi nuove: più verbi, 'per la prima volta', 'e poi dire', 'e basta'.
             "verbs": list(getattr(r, "verbi_frase", None) or [r.verbo]),
             "firstTime": bool(getattr(r, "prima_volta", False)),
             "thenSay": getattr(r, "poi_dire", None),
             "stops": bool(getattr(r, "basta", False)),
+            "lead": _attacco(ctx, frase),
         })
 
-    # EVENTI compilati → JSON.
+    # --- EVENTI ----------------------------------------------------------------
+    eventi_mondo = list(getattr(mondo, "eventi", []))
+    frasi_evento = ctx.di_tipo("evento_al", "evento_ogni")
+
+    def _eventi_per_contenuto():
+        usate, fuori = set(), []
+        for e in eventi_mondo:
+            scelta = None
+            for i, f in enumerate(frasi_evento):
+                if i in usate:
+                    continue
+                tipo = "al" if f.data == "evento_al" else "ogni"
+                n = _numero_di(f)
+                if tipo == e.tipo and (n is None or n == e.n) \
+                        and (_primo_quotato(f) or "") == (e.risposta or ""):
+                    usate.add(i)
+                    scelta = f
+                    break
+            fuori.append(scelta)
+        return fuori
+
     events = []
-    usate_e = set()
-    for e in getattr(mondo, "eventi", []):
+    for e, frase in zip(eventi_mondo, _abbina(frasi_evento, len(eventi_mondo), _eventi_per_contenuto)):
         events.append({
-            "span": _span_evento(e.tipo, e.n, e.risposta, usate_e),
+            "span": frase.span if frase is not None else None,
             "mode": e.tipo,
             "n": e.n,
-            "response": e.risposta,
-            "consequences": [_conseq_to_json(c, mondo) for c in getattr(e, "conseguenze", [])],
+            "response": e.risposta or "",
+            "consequences": _conseguenze_json(getattr(e, "conseguenze", []), mondo),
             "thenSay": getattr(e, "poi_dire", None),   # [1.5.0 / C5]
+            "lead": _attacco(ctx, frase),
         })
 
-    # DEMONI compilati → JSON (Livello 8: 'Ogni turno se …' / 'Quando … diventa vera').
+    # --- DEMONI ('Ogni turno se …', 'Quando … [diventa vera]', 'N turni dopo che …')
+    demoni_mondo = list(getattr(mondo, "demoni", []))
+    frasi_demone = ctx.di_tipo("demone_ogni", "demone_quando", "demone_dopo")
+    _MODO_FRASE = {"demone_ogni": "ogni", "demone_quando": "quando", "demone_dopo": "dopo"}
+
+    def _demoni_per_contenuto():
+        usate, fuori = set(), []
+        for d in demoni_mondo:
+            mode = {"ogni_turno": "ogni", "quando": "quando"}.get(d.tipo, d.tipo)
+            scelta = None
+            for i, f in enumerate(frasi_demone):
+                if i in usate:
+                    continue
+                if _MODO_FRASE[f.data] == mode and (_primo_quotato(f) or "") == (d.risposta or ""):
+                    usate.add(i)
+                    scelta = f
+                    break
+            fuori.append(scelta)
+        return fuori
+
     demons = []
-    usate_d = set()
-    for d in getattr(mondo, "demoni", []):
+    for d, frase in zip(demoni_mondo, _abbina(frasi_demone, len(demoni_mondo), _demoni_per_contenuto)):
         mode = {"ogni_turno": "ogni", "quando": "quando"}.get(d.tipo, d.tipo)
         demons.append({
-            "span": _span_demone(mode, d.risposta, usate_d),
+            "span": frase.span if frase is not None else None,
             "mode": mode,
-            "n": getattr(d, "ritardo", 0),   # [1.3.0 / M-7] solo per 'dopo' 
-            "condition": _cond_to_json(getattr(d, "condizione", None), mondo),
-            "response": d.risposta,
-            "consequences": [_conseq_to_json(c, mondo) for c in getattr(d, "conseguenze", [])],
+            # «Quando X: …» senza «diventa vera» (è facoltativo): si riscrive com'era.
+            "plain": bool(mode == "quando" and frase is not None
+                          and not _RE_DIVENTA_VERA.search(_testo_frase(ctx, frase))),
+            "n": getattr(d, "ritardo", 0),   # [1.3.0 / M-7] solo per 'dopo'
+            "condition": _cond_json(getattr(d, "condizione", None), mondo),
+            "response": d.risposta or "",
+            "consequences": _conseguenze_json(getattr(d, "conseguenze", []), mondo),
             "firstTime": bool(getattr(d, "prima_volta", False)),   # [1.5.0 / C3]
             "thenSay": getattr(d, "poi_dire", None),               # [1.5.0 / C5]
+            "lead": _attacco(ctx, frase),
         })
 
-    # Menu per i costruttori (6c.2+): verbi validi, entità, stanze, direzioni,
-    # stati e contatori dichiarati.
-    states, counters = [], []
-    for nome in mondo.variabili:
-        (counters if _kind_variabile(mondo, nome) == "contatore" else states).append(nome)
+    # --- [Studio 1.5 / motore 1.5] ARRIVI: 'Quando il giocatore entra in X …' ----
+    arrivi_mondo = list(getattr(mondo, "arrivi", []))
+    frasi_arrivo = ctx.di_tipo("def_arrivo")
 
-    # [Stati] Valori ammessi per ogni stato: OSSERVATI (valore iniziale + valori
-    # citati in condizioni/conseguenze) ∪ DICHIARATI (commento '# valori di X: …').
-    # Alimenta il dropdown del valore-stato nel builder di regole.
-    valori_acc = {}
-    for nome in states:
-        iniziale = mondo.variabili.get(nome)
-        if isinstance(iniziale, str) and iniziale:
-            valori_acc.setdefault(nome, set()).add(iniziale)
-    for r in rules:
-        _raccogli_valori_cond(r.get("condition"), valori_acc)
-        _raccogli_valori_conseq(r.get("consequences"), valori_acc)
-    for e in events:
-        _raccogli_valori_conseq(e.get("consequences"), valori_acc)
-    set_states = set(states)
-    for nome_grezzo, valori_c, _linea in _valori_commento(testo if tree is not None else ""):
-        nid = normalizza_nome(nome_grezzo)
-        if nid in set_states:
-            valori_acc.setdefault(nid, set()).update(valori_c)
-    state_values = {nome: sorted(valori_acc.get(nome, set())) for nome in states}
+    def _arrivi_per_contenuto():
+        usate, fuori = set(), []
+        for a in arrivi_mondo:
+            scelta = None
+            for i, f in enumerate(frasi_arrivo):
+                if i in usate:
+                    continue
+                if f.entita(0) == a.id_stanza and (_primo_quotato(f) or "") == (a.risposta or ""):
+                    usate.add(i)
+                    scelta = f
+                    break
+            fuori.append(scelta)
+        return fuori
 
-    menu = {
-        "verbs": sorted(VERBI_VALIDI),
-        "objects": [{"id": oid, "name": o.nome_visualizzato,
-                     "kind": ("personaggio" if getattr(o, "is_personaggio", False)
-                              else "contenitore" if getattr(o, "is_contenitore", False)
-                              else "supporto" if getattr(o, "is_supporto", False)
-                              else "oggetto"),
-                     # [1.6.0 / B1] Contabile + plurale dichiarato (None se non contabile).
-                     "countable": bool(getattr(o, "contabile", False)),
-                     "plural": getattr(o, "plurale", None)}
-                    for oid, o in mondo.oggetti.items()],
-        "rooms": [{"id": rid, "name": st.nome_visualizzato} for rid, st in mondo.stanze.items()],
-        "directions": sorted(set(getattr(mondo, "direzioni", {}).values())),
-        "states": sorted(states),
-        "counters": sorted(counters),
-        "stateValues": state_values,
-        # [1.6.0 / B3] Relazioni dichiarate, per i costruttori di regole/fatti.
-        "relations": [
-            {"name": nome, "locution": rel.locuzione, "arity": rel.arieta,
-             "reciprocal": bool(rel.reciproca), "prep": getattr(rel, "prep", None)}
-            for nome, rel in sorted(getattr(mondo, "relazioni", {}).items())
-        ],
-        # [1.6.0 / C1] Le procedure nominate (nomi), per il costruttore di regole.
-        "procedures": sorted(getattr(mondo, "procedure", {}).keys()),
-    }
+    arrivals = []
+    for a, frase in zip(arrivi_mondo, _abbina(frasi_arrivo, len(arrivi_mondo), _arrivi_per_contenuto)):
+        arrivals.append({
+            "span": frase.span if frase is not None else None,
+            "room": a.id_stanza,
+            "name": _nome_stanza(mondo, a.id_stanza),
+            "firstTime": bool(getattr(a, "prima_volta", False)),
+            "condition": _cond_json(getattr(a, "condizione", None), mondo),
+            "response": a.risposta or "",
+            "consequences": _conseguenze_json(getattr(a, "conseguenze", []), mondo),
+            "thenSay": getattr(a, "poi_dire", None),
+            "lead": _attacco(ctx, frase),
+        })
 
-    # [1.6.0 / C1] Le DEFINIZIONI delle procedure, col corpo (catena di conseguenze) e
-    # lo span della frase «Definisci "…" come: …», per l'editor che le crea/riscrive.
+    # --- [1.6.0 / C1] PROCEDURE: nome normalizzato -> span (l'ultima vince) -------
+    span_procedura = {}
+    for f in ctx.di_tipo("def_procedura"):
+        quotati = f.tok.get("TESTO_QUOTATO", [])
+        if quotati:
+            # Nome normalizzato come nel compilatore (apostrofi, minuscole, spazi).
+            nome_p = " ".join(normalizza_apostrofi(_spoglia_quotato(str(quotati[0]))).lower().split())
+            if nome_p:
+                span_procedura[nome_p] = f.span
     procedures = []
     for nome, corpo in getattr(mondo, "procedure", {}).items():
         procedures.append({
             "name": nome,
             "span": span_procedura.get(nome),
-            "consequences": [_conseq_to_json(c, mondo) for c in corpo],
+            "consequences": _conseguenze_json(corpo, mondo),
         })
     procedures.sort(key=lambda p: p["name"])
 
+    menu = _menu_logica(mondo, ctx.testo, rules, events, demons)
     return {"ok": True, "rules": rules, "events": events, "demons": demons,
-            "menu": menu, "procedures": procedures, "errors": []}
+            "arrivals": arrivals, "menu": menu, "procedures": procedures, "errors": []}
 
 
-def analizza_relazioni(percorso_file, sorgente=None):
+@_con_contesto
+def analizza_relazioni(ctx):
     """[Favella Studio / B3] Modello editabile delle RELAZIONI di prima classe, per
     il pannello «Relazioni». Combina la VERITÀ SEMANTICA (compila_mondo: le relazioni
     dichiarate, con arietà/reciprocità/preposizione) con le POSIZIONI di un secondo
@@ -1028,43 +1463,10 @@ def analizza_relazioni(percorso_file, sorgente=None):
     'span'/'declSpan' = {file, line, endLine} nel sorgente ORIGINALE (rimappato dagli
     Includi), null se la frase non si trova (parse degradato). Difensiva: su errore di
     compilazione ritorna ok=False + errors; non solleva mai verso il protocollo."""
-    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
-    if not diag.get("ok"):
-        return {"ok": False, "relations": [], "members": [],
-                "errors": diag.get("errors", [])}
-    mondo = compila_mondo(percorso_file, sorgente)
+    mondo = ctx.mondo
     if mondo is None:
         return {"ok": False, "relations": [], "members": [],
-                "errors": diag.get("errors", [])}
-
-    # Posizioni: secondo parse posizionato (come analizza_regole/analizza_outline).
-    try:
-        if sorgente is not None:
-            testo, mappa_righe, _err = _espandi_inclusioni_seedable(percorso_file, sorgente)
-        else:
-            testo, mappa_righe, _err = espandi_inclusioni(percorso_file)
-        simboli = costruisci_symbol_table(testo)
-        _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True,
-                                   verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        tree = parser.parse(testo)
-    except Exception:
-        tree, mappa_righe = None, []
-
-    def _riga_orig(linea_espansa):
-        if (mappa_righe and isinstance(linea_espansa, int)
-                and 1 <= linea_espansa <= len(mappa_righe)):
-            return mappa_righe[linea_espansa - 1]
-        return percorso_file, linea_espansa
-
-    def _span(line_exp, end_exp):
-        if line_exp is None:
-            return None
-        f_o, r_o = _riga_orig(line_exp)
-        _f2, r_end = _riga_orig(end_exp) if end_exp is not None else (f_o, r_o)
-        return {"file": f_o, "line": r_o, "endLine": r_end}
+                "errors": ctx.diag.get("errors", [])}
 
     # Verità semantica: le relazioni dichiarate (nome-locuzione -> info base/prep).
     relazioni_mondo = getattr(mondo, "relazioni", {})
@@ -1094,52 +1496,45 @@ def analizza_relazioni(percorso_file, sorgente=None):
     # Scansione del parse: span delle dichiarazioni + coppie asserite d'autore.
     decl_span = {}         # nome-relazione -> span della frase di dichiarazione
     coppie_per_rel = {}    # nome-relazione -> lista di coppie (nell'ordine del testo)
-    if tree is not None:
-        for nodo in tree.children:
-            if not isinstance(nodo, Tree):
-                continue
-            meta = getattr(nodo, "meta", None)
-            line = getattr(meta, "line", None) if meta else None
-            end = getattr(meta, "end_line", line) if meta else None
-            if nodo.data == "def_relazione":
-                quotati = [c for c in nodo.children
-                           if isinstance(c, Token) and c.type == "TESTO_QUOTATO"]
-                if quotati:
-                    nome = _spoglia_quotato(str(quotati[0]))
-                    if nome in relazioni_mondo and nome not in decl_span:
-                        decl_span[nome] = _span(line, end)
-            elif nodo.data in ("fatto_rel_gioc", "fatto_rel_ent"):
-                figli = list(nodo.children)
-                if nodo.data == "fatto_rel_gioc":
-                    a, resto = REL_GIOCATORE, figli
+    for f in ctx.di_tipo("def_relazione"):
+        quotati = [c for c in f.nodo.children
+                   if isinstance(c, Token) and c.type == "TESTO_QUOTATO"]
+        if quotati:
+            nome = _spoglia_quotato(str(quotati[0]))
+            if nome in relazioni_mondo and nome not in decl_span:
+                decl_span[nome] = f.span
+    for f in ctx.di_tipo("fatto_rel_gioc", "fatto_rel_ent"):
+        figli = list(f.nodo.children)
+        if f.data == "fatto_rel_gioc":
+            a, resto = REL_GIOCATORE, figli
+        else:
+            a, resto = None, []
+            for ch in figli:
+                if a is None and isinstance(ch, Token) and ch.type == "ENTITA":
+                    a = normalizza_nome(str(ch))
                 else:
-                    a, resto = None, []
-                    for ch in figli:
-                        if a is None and isinstance(ch, Token) and ch.type == "ENTITA":
-                            a = normalizza_nome(str(ch))
-                        else:
-                            resto.append(ch)
-                    if a is None:
-                        continue
-                rel_tok = next((c for c in resto
-                                if isinstance(c, Token) and c.type == "RELAZIONE"), None)
-                sub = next((c for c in resto if isinstance(c, Tree)), None)
-                if rel_tok is None or sub is None:
-                    continue
-                nome = base_a_nome.get(" ".join(str(rel_tok).lower().split()))
-                if nome is None:
-                    continue
-                b = _membro_oggetto(sub)
-                # I quantificatori non sono asserzioni valide: fuori dalla griglia (il
-                # testo li conserva verbatim; i Problemi segnalano l'errore d'autore).
-                if b is None or a in (REL_QUALCUNO, REL_QUALCOSA) or b in (REL_QUALCUNO, REL_QUALCOSA):
-                    continue
-                voce = {"op": "relation", "a": a, "b": b,
-                        "aName": _rel_membro_surface(mondo, a),
-                        "bName": _rel_membro_surface(mondo, b),
-                        "span": _span(line, end)}
-                voce.update(info_rel.get(nome, {"rel": nome, "base": nome, "prep": None}))
-                coppie_per_rel.setdefault(nome, []).append(voce)
+                    resto.append(ch)
+            if a is None:
+                continue
+        rel_tok = next((c for c in resto
+                        if isinstance(c, Token) and c.type == "RELAZIONE"), None)
+        sub = next((c for c in resto if isinstance(c, Tree)), None)
+        if rel_tok is None or sub is None:
+            continue
+        nome = base_a_nome.get(" ".join(str(rel_tok).lower().split()))
+        if nome is None:
+            continue
+        b = _membro_oggetto(sub)
+        # I quantificatori non sono asserzioni valide: fuori dalla griglia (il
+        # testo li conserva verbatim; i Problemi segnalano l'errore d'autore).
+        if b is None or a in (REL_QUALCUNO, REL_QUALCOSA) or b in (REL_QUALCUNO, REL_QUALCOSA):
+            continue
+        voce = {"op": "relation", "a": a, "b": b,
+                "aName": _rel_membro_surface(mondo, a),
+                "bName": _rel_membro_surface(mondo, b),
+                "span": f.span}
+        voce.update(info_rel.get(nome, {"rel": nome, "base": nome, "prep": None}))
+        coppie_per_rel.setdefault(nome, []).append(voce)
 
     relations = []
     for nome in sorted(relazioni_mondo):
@@ -1176,98 +1571,65 @@ def analizza_relazioni(percorso_file, sorgente=None):
     return {"ok": True, "relations": relations, "members": members, "errors": []}
 
 
-def analizza_variabili(percorso_file, sorgente=None):
+@_con_contesto
+def analizza_variabili(ctx):
     """[Favella Studio / Stati] Modello editabile di STATI e CONTATORI con lo span
     sorgente delle frasi rilevanti, per il pannello «Stati & Contatori». Ritorna:
       {ok,
-       states[{name, initial|None, initialSpan|None, declSpan|None,
+       states[{name, initial|None, initialSpan|None, declSpan|None, intended,
                 values[], valuesComment{span,values}|None}],
-       counters[{name, declSpan|None}],
+       counters[{name, declSpan|None, initial, initialSpan, clamp, intended}],
+       computed[{name, values[], spans[], clauses[{value, conditionText, span}]}],
        errors[]}
     'values' è l'elenco curato dei valori ammessi = valore iniziale ∪ commento
-    canonico '# valori di X: …'. Difensiva: su errore ritorna ok=False, non solleva."""
-    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
-    if not diag.get("ok"):
-        return {"ok": False, "states": [], "counters": [],
-                "errors": diag.get("errors", [])}
-    mondo = compila_mondo(percorso_file, sorgente)
+    canonico '# valori di X: …'. 'intended' è il «(voluto)» in coda alla
+    dichiarazione (lo legge l'interfaccia, non la storia: zittisce l'avviso «mai
+    letto»). Difensiva: su errore ritorna ok=False, non solleva."""
+    mondo = ctx.mondo
     if mondo is None:
         return {"ok": False, "states": [], "counters": [],
-                "errors": diag.get("errors", [])}
-
-    # Span: secondo parse posizionato (come analizza_regole/analizza_outline).
-    try:
-        if sorgente is not None:
-            testo, mappa_righe, _err = _espandi_inclusioni_seedable(percorso_file, sorgente)
-        else:
-            testo, mappa_righe, _err = espandi_inclusioni(percorso_file)
-        simboli = costruisci_symbol_table(testo)
-        _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True,
-                                   verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        tree = parser.parse(testo)
-    except Exception:
-        tree, mappa_righe, testo = None, [], ""
-
-    def _riga_orig(linea_espansa):
-        if (mappa_righe and isinstance(linea_espansa, int)
-                and 1 <= linea_espansa <= len(mappa_righe)):
-            return mappa_righe[linea_espansa - 1]
-        return percorso_file, linea_espansa
-
-    def _span(line_exp, end_exp=None):
-        if line_exp is None:
-            return None
-        f_o, r_o = _riga_orig(line_exp)
-        _f2, r_end = _riga_orig(end_exp) if end_exp is not None else (f_o, r_o)
-        return {"file": f_o, "line": r_o, "endLine": r_end}
+                "errors": ctx.diag.get("errors", [])}
 
     # Indicizza le frasi di dichiarazione/valore-iniziale con il loro span.
     decl_stato, decl_cont, init_stato, init_cont, span_invariante = {}, {}, {}, {}, {}
+    voluti = set()
     # [1.6.0 / C2] Gli span di ogni 'X è V quando C' (più d'uno per stato calcolato).
     span_calcolato = {}
-    if tree is not None:
-        for nodo in tree.children:
-            if not isinstance(nodo, Tree):
-                continue
-            meta = getattr(nodo, "meta", None)
-            line = getattr(meta, "line", None) if meta else None
-            end = getattr(meta, "end_line", line) if meta else None
-            span = _span(line, end)
-            tok = _tokens_per_tipo(nodo)
-            vlist = tok.get("VARIABILE", [])
-            if not vlist:
-                continue
-            nome = normalizza_nome(str(vlist[0]))
-            if nodo.data == "def_stato":
-                decl_stato[nome] = span
-            elif nodo.data == "def_contatore":
-                decl_cont[nome] = span
-            elif nodo.data == "def_stato_valore":
-                props = tok.get("PROPRIETA", [])
-                valore = normalizza_nome(str(props[0])) if props else None
-                init_stato[nome] = (valore, span)  # l'ultima vince (come il motore)
-            elif nodo.data == "def_contatore_iniziale":
-                # [0.16.0] 'La forza parte da N.' — valore iniziale del contatore.
-                nums = tok.get("NUMERO", [])
-                init_cont[nome] = (int(str(nums[0])) if nums else None, span)
-            elif nodo.data == "def_invariante":
-                # [1.6.0 / Q1] 'La sete resta sempre fra 0 e 100.' — span della frase
-                # (l'ultima vince, come il motore).
-                span_invariante[nome] = span
-            elif nodo.data == "def_stato_calcolato":
-                # [1.6.0 / C2] 'La protezione è attiva quando …' — una o più frasi per
-                # lo stesso stato calcolato; le raccolgo tutte (sola lettura).
-                if span is not None:
-                    span_calcolato.setdefault(nome, []).append(span)
+    for f in ctx.frasi:
+        if f.data not in ("def_stato", "def_contatore", "def_stato_valore",
+                          "def_contatore_iniziale", "def_invariante", "def_stato_calcolato"):
+            continue
+        vlist = f.tok.get("VARIABILE", [])
+        if not vlist:
+            continue
+        nome = normalizza_nome(str(vlist[0]))
+        if f.data in ("def_stato", "def_contatore"):
+            (decl_stato if f.data == "def_stato" else decl_cont)[nome] = f.span
+            # [1.5.0 / L4] «(voluto)» in fondo alla dichiarazione.
+            if any(isinstance(c, Tree) and c.data == "voluto" for c in f.nodo.children):
+                voluti.add(nome)
+        elif f.data == "def_stato_valore":
+            props = f.tok.get("PROPRIETA", [])
+            valore = normalizza_nome(str(props[0])) if props else None
+            init_stato[nome] = (valore, f.span)  # l'ultima vince (come il motore)
+        elif f.data == "def_contatore_iniziale":
+            # [0.16.0] 'La forza parte da N.' — valore iniziale del contatore.
+            init_cont[nome] = (_numero_di(f), f.span)
+        elif f.data == "def_invariante":
+            # [1.6.0 / Q1] 'La sete resta sempre fra 0 e 100.' — span della frase
+            # (l'ultima vince, come il motore).
+            span_invariante[nome] = f.span
+        elif f.data == "def_stato_calcolato":
+            # [1.6.0 / C2] 'La protezione è attiva quando …' — una o più frasi per
+            # lo stesso stato calcolato; le raccolgo tutte.
+            if f.span is not None:
+                span_calcolato.setdefault(nome, []).append(f.span)
 
     # Commenti '# valori di X: …' → mappa id-stato -> (valori, span). Ultima vince.
     commenti = {}
-    for nome_grezzo, valori_c, linea in _valori_commento(testo if tree is not None else ""):
+    for nome_grezzo, valori_c, linea in _valori_commento(ctx.testo if ctx.albero is not None else ""):
         nid = normalizza_nome(nome_grezzo)
-        commenti[nid] = (valori_c, _span(linea))
+        commenti[nid] = (valori_c, ctx.span(linea))
 
     states, counters = [], []
     for nome in mondo.variabili:
@@ -1287,6 +1649,7 @@ def analizza_variabili(percorso_file, sorgente=None):
                 "initial": val if isinstance(val, int) else 0,
                 "initialSpan": (init_cont.get(nome) or (None, None))[1],
                 "clamp": clamp,
+                "intended": nome in voluti,
             })
             continue
         iniziale = mondo.variabili.get(nome)
@@ -1302,15 +1665,22 @@ def analizza_variabili(percorso_file, sorgente=None):
             "declSpan": decl_stato.get(nome),
             "values": sorted(valori),
             "valuesComment": ({"span": cspan, "values": cval} if cval is not None else None),
+            "intended": nome in voluti,
         })
 
-    # [1.6.0 / C2] Stati calcolati ('X è V quando C'): valori possibili + span, in
-    # sola lettura (l'editor li mostra ma non li riscrive: si cambiano nel testo).
+    # [1.6.0 / C2] Stati calcolati ('X è V quando C'): valori possibili + span, e
+    # [Studio 1.5] ogni clausola col suo valore, la condizione scritta e la frase.
     computed = []
     for nome, clausole in getattr(mondo, "stati_calcolati", {}).items():
         valori = sorted({v for (v, _c) in clausole if v})
-        computed.append({"name": nome, "values": valori,
-                         "spans": list(span_calcolato.get(nome, []))})
+        spans = list(span_calcolato.get(nome, []))
+        voci = []
+        for i, (valore, cond) in enumerate(clausole):
+            cj = _cond_json(cond, mondo)
+            voci.append({"value": valore, "condition": cj,
+                         "conditionText": (cj or {}).get("text", ""),
+                         "span": spans[i] if i < len(spans) else None})
+        computed.append({"name": nome, "values": valori, "spans": spans, "clauses": voci})
     computed.sort(key=lambda c: c["name"])
 
     states.sort(key=lambda s: s["name"])
@@ -1319,47 +1689,21 @@ def analizza_variabili(percorso_file, sorgente=None):
             "computed": computed, "errors": []}
 
 
-def analizza_parole(percorso_file, sorgente=None):
+@_con_contesto
+def analizza_parole(ctx):
     """[Favella Studio 1.0 / motore 1.4] Modello editabile delle PAROLE e dei COMANDI
     del giocatore, con lo span sorgente di ogni frase. Ritorna:
       {ok,
        mode 'entrambi'|'testo'|'pulsanti', modeSpan|None,
        verbs[{word, noObject, span}],            # '"lancia" è un comando.'
        synonyms[{word, target, voluto, span}],   # '"ghermisci" è come prendi (voluto).'
+       freeVerbs[{word, span}],                  # '"esamina" non fa passare il tempo.'
        errors[]}
     Difensiva: su errore ritorna ok=False, non solleva."""
-    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
-    if not diag.get("ok"):
-        return {"ok": False, "mode": "entrambi", "modeSpan": None, "verbs": [],
-                "synonyms": [], "errors": diag.get("errors", [])}
-    try:
-        if sorgente is not None:
-            testo, mappa_righe, _err = _espandi_inclusioni_seedable(percorso_file, sorgente)
-        else:
-            testo, mappa_righe, _err = espandi_inclusioni(percorso_file)
-        simboli = costruisci_symbol_table(testo)
-        _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True,
-                                   verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        tree = parser.parse(testo)
-    except Exception:
-        return {"ok": False, "mode": "entrambi", "modeSpan": None, "verbs": [],
-                "synonyms": [], "errors": diag.get("errors", [])}
-
-    def _riga_orig(linea_espansa):
-        if (mappa_righe and isinstance(linea_espansa, int)
-                and 1 <= linea_espansa <= len(mappa_righe)):
-            return mappa_righe[linea_espansa - 1]
-        return percorso_file, linea_espansa
-
-    def _span(line_exp, end_exp=None):
-        if line_exp is None:
-            return None
-        f_o, r_o = _riga_orig(line_exp)
-        _f2, r_end = _riga_orig(end_exp) if end_exp is not None else (f_o, r_o)
-        return {"file": f_o, "line": r_o, "endLine": r_end}
+    vuoto = {"ok": False, "mode": "entrambi", "modeSpan": None, "verbs": [],
+             "synonyms": [], "freeVerbs": [], "errors": ctx.diag.get("errors", [])}
+    if ctx.mondo is None or ctx.albero is None:
+        return vuoto
 
     def _tutti_i_dati(nodo):
         dati = [nodo.data]
@@ -1369,24 +1713,16 @@ def analizza_parole(percorso_file, sorgente=None):
         return dati
 
     mode, mode_span = "entrambi", None
-    verbs, synonyms = [], []
-    for nodo in tree.children:
-        if not isinstance(nodo, Tree):
-            continue
-        meta = getattr(nodo, "meta", None)
-        line = getattr(meta, "line", None) if meta else None
-        end = getattr(meta, "end_line", line) if meta else None
-        span = _span(line, end)
-        dati = _tutti_i_dati(nodo)
-        tok = _tokens_per_tipo(nodo)
-        if nodo.data in ("verbo_con_oggetto", "verbo_senza_oggetto"):
-            quotati = tok.get("TESTO_QUOTATO", [])
+    verbs, synonyms, free = [], [], []
+    for f in ctx.frasi:
+        if f.data in ("verbo_con_oggetto", "verbo_senza_oggetto"):
+            quotati = f.tok.get("TESTO_QUOTATO", [])
             if quotati:
                 verbs.append({"word": _spoglia_quotato(str(quotati[0])),
-                              "noObject": nodo.data == "verbo_senza_oggetto", "span": span})
-        elif nodo.data == "def_sinonimo":
-            quotati = tok.get("TESTO_QUOTATO", [])
-            verbo = tok.get("VERBO", [])
+                              "noObject": f.data == "verbo_senza_oggetto", "span": f.span})
+        elif f.data == "def_sinonimo":
+            quotati = f.tok.get("TESTO_QUOTATO", [])
+            verbo = f.tok.get("VERBO", [])
             if quotati:
                 if len(quotati) > 1:
                     target = _spoglia_quotato(str(quotati[1]))
@@ -1395,120 +1731,74 @@ def analizza_parole(percorso_file, sorgente=None):
                 else:
                     continue
                 synonyms.append({"word": _spoglia_quotato(str(quotati[0])), "target": target,
-                                 "voluto": "voluto" in dati, "span": span})
-        elif nodo.data == "def_comandi":
+                                 "voluto": "voluto" in _tutti_i_dati(f.nodo), "span": f.span})
+        elif f.data == "def_tempo_libero":
+            # [Studio 1.5 / motore 1.5] '"esamina" non fa passare il tempo.'
+            quotati = f.tok.get("TESTO_QUOTATO", [])
+            if quotati:
+                free.append({"word": _spoglia_quotato(str(quotati[0])), "span": f.span})
+        elif f.data == "def_comandi":
+            dati = _tutti_i_dati(f.nodo)
             if "modo_pulsanti" in dati:
                 mode = "pulsanti"
             elif "modo_entrambi" in dati:
                 mode = "entrambi"
             else:
                 mode = "testo"
-            mode_span = span
+            mode_span = f.span
     return {"ok": True, "mode": mode, "modeSpan": mode_span, "verbs": verbs,
-            "synonyms": synonyms, "errors": []}
+            "synonyms": synonyms, "freeVerbs": free, "errors": []}
 
 
-def analizza_dialoghi(percorso_file, sorgente=None):
+@_con_contesto
+def analizza_dialoghi(ctx):
     """[Favella Studio / Fase 6b] Modello editabile di NPC e DIALOGHI con lo span
     sorgente di ogni frase, per l'editor visuale dei dialoghi (round-trip
     testo↔visuale). Ritorna:
       {ok,
        npcs[{id, name, startNode|None, defSpan|None, startSpan|None}],
        nodes[{label, speaker{id,name}|None, line, lineSpan|None,
+              lines[{text, condition|None, conditionText, speaker{id,name}, span}],
               options[{text, span|None, condition|None, outcome:'conduce'|'chiude',
                         dest|None(etichetta nodo), consequences[]}]}],
+       topics[{span, npc, npcName, keys[], condition|None, response,
+               consequences[], thenSay}],          # «Se chiedi a X di "…": …»
        menu{npcs[{id,name}], nodeLabels[], objects, rooms, directions, states,
-            counters, stateValues},
+            counters, stateValues, relations, procedures},
        errors[]}
-    condizione/conseguenze usano la shape JSON di analizza_regole
-    (_cond_to_json/_conseq_to_json). Difensiva: su errore ritorna ok=False."""
-    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
-    vuoto_menu = {"npcs": [], "nodeLabels": [], "objects": [], "rooms": [],
-                  "directions": [], "states": [], "counters": [], "stateValues": {}}
-    if not diag.get("ok"):
-        return {"ok": False, "npcs": [], "nodes": [], "menu": vuoto_menu,
-                "errors": diag.get("errors", [])}
-    mondo = compila_mondo(percorso_file, sorgente)
+    'line'/'lineSpan' sono la battuta di BASE (senza «se»), l'unica che c'era fino a
+    Studio 1.4; 'lines' le elenca TUTTE, anche quelle con una condizione, nell'ordine
+    del testo: chi rinomina o elimina un nodo le tocca tutte.
+    condizione/conseguenze usano la shape JSON di analizza_regole. Difensiva: su
+    errore ritorna ok=False."""
+    mondo = ctx.mondo
     if mondo is None:
-        return {"ok": False, "npcs": [], "nodes": [], "menu": vuoto_menu,
-                "errors": diag.get("errors", [])}
+        menu = _menu_vuoto()
+        menu.update(npcs=[], nodeLabels=[])
+        return {"ok": False, "npcs": [], "nodes": [], "topics": [], "menu": menu,
+                "errors": ctx.diag.get("errors", [])}
 
-    # Span: secondo parse posizionato (come analizza_regole/analizza_variabili).
-    try:
-        if sorgente is not None:
-            testo, mappa_righe, _err = _espandi_inclusioni_seedable(percorso_file, sorgente)
-        else:
-            testo, mappa_righe, _err = espandi_inclusioni(percorso_file)
-        simboli = costruisci_symbol_table(testo)
-        _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True,
-                                   verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        tree = parser.parse(testo)
-    except Exception:
-        tree, mappa_righe, testo = None, [], ""
-
-    def _riga_orig(linea_espansa):
-        if (mappa_righe and isinstance(linea_espansa, int)
-                and 1 <= linea_espansa <= len(mappa_righe)):
-            return mappa_righe[linea_espansa - 1]
-        return percorso_file, linea_espansa
-
-    def _span(line_exp, end_exp=None):
-        if line_exp is None:
-            return None
-        f_o, r_o = _riga_orig(line_exp)
-        _f2, r_end = _riga_orig(end_exp) if end_exp is not None else (f_o, r_o)
-        return {"file": f_o, "line": r_o, "endLine": r_end}
-
-    # Indicizza le frasi di dialogo con il loro span e i token utili al match.
-    def_npc, start_npc = {}, {}      # npc_id -> span
+    # Indicizza le frasi di dialogo con il loro span.
+    def_npc = {f.entita(0): f.span for f in ctx.di_tipo("def_personaggio") if f.entita(0)}
+    start_npc = {f.entita(0): f.span for f in ctx.di_tipo("def_dialogo_inizio") if f.entita(0)}
     node_speaker = {}                # etichetta nodo -> npc_id (chi vi parla)
-    frasi_battuta = []               # {span, etichetta, battuta}
-    frasi_opzione = []               # {span, etichetta, testo}
-    if tree is not None:
-        for nodo in tree.children:
-            if not isinstance(nodo, Tree):
-                continue
-            meta = getattr(nodo, "meta", None)
-            line = getattr(meta, "line", None) if meta else None
-            end = getattr(meta, "end_line", line) if meta else None
-            span = _span(line, end)
-            tok = _tokens_per_tipo(nodo)
-            ent = tok.get("ENTITA", [])
-            quotati = tok.get("TESTO_QUOTATO", [])
-            if nodo.data == "def_personaggio" and ent:
-                def_npc[normalizza_nome(str(ent[0]))] = span
-            elif nodo.data == "def_dialogo_inizio" and ent:
-                start_npc[normalizza_nome(str(ent[0]))] = span
-            elif nodo.data == "def_battuta" and ent and len(quotati) >= 2:
-                etich = _spoglia_quotato(str(quotati[0]))
-                battuta = _spoglia_quotato(str(quotati[1]))
-                node_speaker[etich] = normalizza_nome(str(ent[0]))
-                frasi_battuta.append({"span": span, "etichetta": etich, "battuta": battuta})
-            elif nodo.data == "def_opzione" and len(quotati) >= 2:
-                etich = _spoglia_quotato(str(quotati[0]))
-                testo_opz = _spoglia_quotato(str(quotati[1]))
-                frasi_opzione.append({"span": span, "etichetta": etich, "testo": testo_opz})
+    battute_per_nodo = {}            # etichetta -> [frasi 'def_battuta' nell'ordine]
+    opzioni_per_nodo = {}            # etichetta -> [frasi 'def_opzione' nell'ordine]
+    for f in ctx.di_tipo("def_battuta"):
+        quotati = f.tok.get("TESTO_QUOTATO", [])
+        if f.entita(0) and len(quotati) >= 2:
+            etich = normalizza_apostrofi(_spoglia_quotato(str(quotati[0])))
+            node_speaker[etich] = f.entita(0)
+            battute_per_nodo.setdefault(etich, []).append(f)
+    for f in ctx.di_tipo("def_opzione"):
+        quotati = f.tok.get("TESTO_QUOTATO", [])
+        if len(quotati) >= 2:
+            etich = normalizza_apostrofi(_spoglia_quotato(str(quotati[0])))
+            opzioni_per_nodo.setdefault(etich, []).append(f)
 
-    def _span_battuta(etichetta, battuta, usate):
-        for i, f in enumerate(frasi_battuta):
-            if i in usate:
-                continue
-            if f["etichetta"] == etichetta and f["battuta"] == battuta:
-                usate.add(i)
-                return f["span"]
-        return None
-
-    def _span_opzione(etichetta, testo_opz, usate):
-        for i, f in enumerate(frasi_opzione):
-            if i in usate:
-                continue
-            if f["etichetta"] == etichetta and f["testo"] == testo_opz:
-                usate.add(i)
-                return f["span"]
-        return None
+    def _condizionale(frase):
+        """Una battuta con «se»: fra i figli c'è il sottoalbero della condizione."""
+        return any(isinstance(c, Tree) for c in frase.nodo.children)
 
     # NPC compilati → JSON.
     npcs = []
@@ -1525,71 +1815,179 @@ def analizza_dialoghi(percorso_file, sorgente=None):
 
     # NODI di dialogo compilati → JSON (struttura autorevole dal mondo).
     nodes = []
-    usate_b, usate_o = set(), set()
+    tutte_le_opzioni = []
     for etichetta, nodo in mondo.dialogo_nodi.items():
+        # Le opzioni di un nodo nascono nell'ordine del testo: per posizione.
+        frasi_opz = opzioni_per_nodo.get(etichetta, [])
+        per_ordine = len(frasi_opz) == len(nodo.opzioni)
+        usate = set()
         options = []
-        for opz in nodo.opzioni:
+        for i, opz in enumerate(nodo.opzioni):
+            frase = frasi_opz[i] if per_ordine else None
+            if not per_ordine:
+                for k, f in enumerate(frasi_opz):
+                    quotati = f.tok.get("TESTO_QUOTATO", [])
+                    if k not in usate and len(quotati) >= 2 \
+                            and _spoglia_quotato(str(quotati[1])) == opz.testo:
+                        usate.add(k)
+                        frase = f
+                        break
             options.append({
                 "text": opz.testo,
-                "span": _span_opzione(etichetta, opz.testo, usate_o),
-                "condition": _cond_to_json(getattr(opz, "condizione", None), mondo),
+                "span": frase.span if frase is not None else None,
+                "condition": _cond_json(getattr(opz, "condizione", None), mondo),
                 "outcome": "chiude" if opz.chiude else "conduce",
                 "dest": opz.destinazione,
-                "consequences": [_conseq_to_json(c, mondo)
-                                 for c in getattr(opz, "conseguenze", [])],
+                "consequences": _conseguenze_json(getattr(opz, "conseguenze", []), mondo),
             })
+        tutte_le_opzioni.extend(options)
+        # Le battute: la base (senza «se», l'ultima vince) e quelle con una condizione
+        # (nell'ordine, come in NodoDialogo.battute_condizionali).
+        lines, base_span = [], None
+        condizionali = list(getattr(nodo, "battute_condizionali", []) or [])
+        k = 0
+        for f in battute_per_nodo.get(etichetta, []):
+            quotati = f.tok.get("TESTO_QUOTATO", [])
+            testo_b = _spoglia_quotato(str(quotati[1])) if len(quotati) >= 2 else ""
+            parlante = f.entita(0)
+            voce = {"text": testo_b, "condition": None, "conditionText": "",
+                    "speaker": {"id": parlante, "name": _nome_entita(mondo, parlante)},
+                    "span": f.span}
+            if _condizionale(f):
+                if k < len(condizionali):
+                    cj = _cond_json(condizionali[k][0], mondo)
+                    voce["condition"] = cj
+                    voce["conditionText"] = (cj or {}).get("text", "")
+                    voce["text"] = condizionali[k][1]
+                k += 1
+            else:
+                voce["text"] = nodo.battuta if testo_b == "" else testo_b
+                base_span = f.span
+            lines.append(voce)
         sp_id = node_speaker.get(etichetta)
         nodes.append({
             "label": etichetta,
             "speaker": ({"id": sp_id, "name": _nome_entita(mondo, sp_id)}
                         if sp_id else None),
             "line": nodo.battuta,
-            "lineSpan": _span_battuta(etichetta, nodo.battuta, usate_b),
+            "lineSpan": base_span,
+            "lines": lines,
             "options": options,
         })
 
-    # Menu per i costruttori (6b.2+): NPC, etichette nodi, entità, stanze, direzioni,
-    # stati e contatori (per condizioni/conseguenze delle opzioni).
-    states, counters = [], []
-    for nome in mondo.variabili:
-        (counters if _kind_variabile(mondo, nome) == "contatore" else states).append(nome)
+    # --- [Studio 1.5 / motore 1.3] ARGOMENTI: 'Se chiedi a X di "…": …' ----------
+    argomenti_mondo = list(getattr(mondo, "argomenti", []))
+    frasi_arg = ctx.di_tipo("def_argomento")
 
-    valori_acc = {}
-    for nome in states:
-        iniziale = mondo.variabili.get(nome)
-        if isinstance(iniziale, str) and iniziale:
-            valori_acc.setdefault(nome, set()).add(iniziale)
-    for nd in nodes:
-        for opz in nd["options"]:
-            _raccogli_valori_cond(opz.get("condition"), valori_acc)
-            _raccogli_valori_conseq(opz.get("consequences"), valori_acc)
-    set_states = set(states)
-    for nome_grezzo, valori_c, _linea in _valori_commento(testo if tree is not None else ""):
-        nid = normalizza_nome(nome_grezzo)
-        if nid in set_states:
-            valori_acc.setdefault(nid, set()).update(valori_c)
-    state_values = {nome: sorted(valori_acc.get(nome, set())) for nome in states}
+    def _argomenti_per_contenuto():
+        usate, fuori = set(), []
+        for a in argomenti_mondo:
+            scelta = None
+            for i, f in enumerate(frasi_arg):
+                if i not in usate and f.entita(0) == a.id_png:
+                    usate.add(i)
+                    scelta = f
+                    break
+            fuori.append(scelta)
+        return fuori
 
-    menu = {
-        "npcs": [{"id": n["id"], "name": n["name"]} for n in npcs],
-        "nodeLabels": [nd["label"] for nd in nodes],
-        "objects": [{"id": oid, "name": o.nome_visualizzato,
-                     "kind": ("personaggio" if getattr(o, "is_personaggio", False)
-                              else "contenitore" if getattr(o, "is_contenitore", False)
-                              else "supporto" if getattr(o, "is_supporto", False)
-                              else "oggetto"),
-                     # [1.6.0 / B1] Contabile + plurale dichiarato (None se non contabile).
-                     "countable": bool(getattr(o, "contabile", False)),
-                     "plural": getattr(o, "plurale", None)}
-                    for oid, o in mondo.oggetti.items()],
-        "rooms": [{"id": rid, "name": st.nome_visualizzato} for rid, st in mondo.stanze.items()],
-        "directions": sorted(set(getattr(mondo, "direzioni", {}).values())),
-        "states": sorted(states),
-        "counters": sorted(counters),
-        "stateValues": state_values,
+    topics = []
+    for a, frase in zip(argomenti_mondo, _abbina(frasi_arg, len(argomenti_mondo), _argomenti_per_contenuto)):
+        topics.append({
+            "span": frase.span if frase is not None else None,
+            "npc": a.id_png,
+            "npcName": _nome_entita(mondo, a.id_png),
+            "keys": list(a.chiavi),
+            "condition": _cond_json(getattr(a, "condizione", None), mondo),
+            "response": a.risposta or "",
+            "consequences": _conseguenze_json(getattr(a, "conseguenze", []), mondo),
+            "thenSay": getattr(a, "poi_dire", None),
+            "lead": _attacco(ctx, frase),
+        })
+
+    # Menu per i costruttori: lo stesso delle regole, più NPC ed etichette dei nodi.
+    menu = _menu_logica(mondo, ctx.testo, opzioni=tutte_le_opzioni + topics)
+    menu["npcs"] = [{"id": n["id"], "name": n["name"]} for n in npcs]
+    menu["nodeLabels"] = [nd["label"] for nd in nodes]
+
+    return {"ok": True, "npcs": npcs, "nodes": nodes, "topics": topics, "menu": menu,
+            "errors": []}
+
+
+# ==============================================================================
+# [Studio 1.5] LA PRESENTAZIONE E LE IMPOSTAZIONI DELLA STORIA
+# ------------------------------------------------------------------------------
+# Titolo, autore, prologo, IFID, riga di stato, i messaggi del motore ridefiniti, i
+# testi con un nome e le due frasi che cambiano il comportamento di tutta la storia
+# («Le uscite nominano solo le stanze visitate.», «I demoni guardano la fine del
+# turno.»). Fino a Studio 1.4 si scrivevano solo nel testo: nessun pannello le
+# mostrava. Sono frasi singole, una per cosa: si leggono dall'albero (con lo span)
+# e si riscrivono con serializza_frase.
+# ==============================================================================
+
+@_con_contesto
+def analizza_presentazione(ctx):
+    """Modello editabile della presentazione della storia. Ritorna:
+      {ok,
+       title{value, span}|None, author{…}|None, prologue{…}|None, ifid{…}|None,
+       statusLine{value, span}|None,
+       messages[{key, text, span}],        # 'Il messaggio "non capisco" è "…".'
+       messageKeys[{key, default}],        # tutti i messaggi ridefinibili del motore
+       texts[{name, text, span}],          # 'Il testo "saluto" è "…".'
+       anonymousExits{on, span}, demonsEndOfTurn{on, span},
+       errors[]}"""
+    from favella_utils import MESSAGGI_MOTORE
+    mondo = ctx.mondo
+    vuoto = {"ok": False, "title": None, "author": None, "prologue": None, "ifid": None,
+             "statusLine": None, "messages": [], "messageKeys": [], "texts": [],
+             "anonymousExits": {"on": False, "span": None},
+             "demonsEndOfTurn": {"on": False, "span": None},
+             "errors": ctx.diag.get("errors", [])}
+    if mondo is None:
+        return vuoto
+
+    def _unico(tipo):
+        """{value, span} dell'ULTIMA frase di quel tipo (come il motore), o None."""
+        frasi = ctx.di_tipo(tipo)
+        if not frasi:
+            return None
+        f = frasi[-1]
+        quotati = f.tok.get("TESTO_QUOTATO", [])
+        return {"value": _spoglia_quotato(str(quotati[-1])) if quotati else "", "span": f.span}
+
+    messages = []
+    for f in ctx.di_tipo("def_messaggio"):
+        quotati = f.tok.get("TESTO_QUOTATO", [])
+        if len(quotati) >= 2:
+            chiave = " ".join(normalizza_apostrofi(_spoglia_quotato(str(quotati[0]))).lower().split())
+            messages.append({"key": chiave, "text": _spoglia_quotato(str(quotati[1])), "span": f.span})
+    texts = []
+    for f in ctx.di_tipo("def_testo"):
+        quotati = f.tok.get("TESTO_QUOTATO", [])
+        if len(quotati) >= 2:
+            texts.append({"name": _spoglia_quotato(str(quotati[0])),
+                          "text": _spoglia_quotato(str(quotati[1])), "span": f.span})
+
+    def _interruttore(tipo, acceso):
+        frasi = ctx.di_tipo(tipo)
+        return {"on": bool(acceso), "span": frasi[0].span if frasi else None}
+
+    return {
+        "ok": True,
+        "title": _unico("def_titolo"),
+        "author": _unico("def_autore"),
+        "prologue": _unico("def_prologo"),
+        "ifid": _unico("def_ifid"),
+        "statusLine": _unico("def_riga_stato"),
+        "messages": messages,
+        "messageKeys": [{"key": k, "default": v} for k, v in MESSAGGI_MOTORE.items()],
+        "texts": texts,
+        "anonymousExits": _interruttore("def_uscite_anonime",
+                                        getattr(mondo, "uscite_solo_visitate", False)),
+        "demonsEndOfTurn": _interruttore("def_demoni_fine_turno",
+                                         getattr(mondo, "fronti_a_fine_turno", False)),
+        "errors": [],
     }
-
-    return {"ok": True, "npcs": npcs, "nodes": nodes, "menu": menu, "errors": []}
 
 
 # ==============================================================================
@@ -1611,15 +2009,27 @@ _RE_HA_INCLUDI = re.compile(r"(?im)^\s*Includi\s")
 def _autoformat_classifica(data, tok, mondo):
     """(categoria, gruppo, ordine-interno) di una frase top-level. La categoria
     dà l'ordine macro; il gruppo raccoglie le frasi della stessa entità; l'ordine
-    interno mette la definizione prima dei dettagli."""
+    interno mette la definizione prima dei dettagli. Due frasi con la stessa chiave
+    restano nell'ordine in cui l'autore le ha scritte: conta per le regole, i
+    demoni, gli arrivi, le coppie di una relazione, le clausole di uno stato
+    calcolato, le battute e le descrizioni con una condizione (vince la prima vera).
+
+    [Studio 1.5] Ogni frase del linguaggio ha il suo posto: fino a Studio 1.4 i
+    comandi d'autore, i sinonimi e tutte le frasi della 1.5 e della 1.6 (testi con
+    un nome, riga di stato, IFID, arrivi, stati calcolati, invarianti, relazioni,
+    procedure, contabili…) finivano in fondo al file, senza gruppo."""
     ents = tok.get("ENTITA", [])
     eid = normalizza_nome(str(ents[0])) if ents else None
     vs = tok.get("VARIABILE", [])
     vid = normalizza_nome(str(vs[0])) if vs else None
-    # 0 — impostazioni globali ([1.3.0] prima di tutto la presentazione)
-    if data in ("def_titolo", "def_autore", "def_prologo"):
+    plurali = getattr(mondo, "plurali", None) or {}
+
+    # 0 — la storia: presentazione, poi le impostazioni, poi le parole.
+    if data in ("def_titolo", "def_autore", "def_prologo", "def_ifid"):
+        return (0, "", -3)
+    if data in ("def_riga_stato", "def_messaggio", "def_testo"):
         return (0, "", -2)
-    if data in ("def_messaggio", "def_uscite_anonime", "def_comandi"):
+    if data in ("def_uscite_anonime", "def_comandi", "def_demoni_fine_turno"):
         return (0, "", -1)
     if data == "def_direzioni":
         return (0, "", 0)
@@ -1629,21 +2039,33 @@ def _autoformat_classifica(data, tok, mondo):
         return (0, "", 2)
     if data == "def_giocatore_capacita":
         return (0, "", 3)
-    if data == "def_verbo":
+    if data in ("def_verbo", "verbo_con_oggetto", "verbo_senza_oggetto"):
         return (0, "", 4)
+    if data == "def_sinonimo":
+        return (0, "", 5)
+    if data == "def_tempo_libero":
+        return (0, "", 6)
     # 1 — stanze (raggruppate per stanza)
     if data == "def_stanza":
         return (1, "r:" + (eid or ""), 0)
     if data == "def_connessione":
         return (1, "r:" + (eid or ""), 2)
     # 2 — oggetti (raggruppati per oggetto)
-    if data in ("def_oggetto", "def_contenitore", "def_supporto", "def_personaggio"):
+    if data in ("def_oggetto", "def_contenitore", "def_supporto", "def_personaggio", "def_contabile"):
         return (2, "o:" + (eid or ""), 0)
     if data in ("def_posizione", "def_posto"):
         return (2, "o:" + (eid or ""), 2)
+    if data == "def_giocatore_inventario":
+        return (2, "o:" + (eid or ""), 2)
+    if data in ("def_giocatore_scorta", "def_scorta_luogo"):
+        # L'ENTITA è la forma plurale del contabile: la si riporta al suo oggetto.
+        return (2, "o:" + plurali.get(eid or "", eid or ""), 2)
     if data == "def_proprieta":
+        # 'La cantina è buia.' è una frase della stanza.
+        if eid and eid in mondo.stanze:
+            return (1, "r:" + eid, 1)
         return (2, "o:" + (eid or ""), 3)
-    if data == "def_capacita_oggetto":
+    if data in ("def_capacita_oggetto", "def_illumina"):
         return (2, "o:" + (eid or ""), 4)
     if data == "def_alias":
         return (2, "o:" + (eid or ""), 5)
@@ -1652,26 +2074,51 @@ def _autoformat_classifica(data, tok, mondo):
         if eid and eid in mondo.stanze:
             return (1, "r:" + eid, 1)
         return (2, "o:" + (eid or ""), 1)
+    if data in ("def_png_ha", "def_di_scena", "def_anche_in"):
+        return (2, "o:" + (eid or ""), 6)
     # 3 — stati e contatori (raggruppati per variabile)
-    if data in ("def_stato", "def_contatore"):
+    if data in ("def_stato", "def_contatore", "def_stato_calcolato"):
         return (3, "v:" + (vid or ""), 0)
     if data in ("def_stato_valore", "def_contatore_iniziale"):
         return (3, "v:" + (vid or ""), 1)
-    # 4 — logica
-    if data == "def_regola":
+    if data == "def_invariante":
+        return (3, "v:" + (vid or ""), 2)
+    # 4 — relazioni: le dichiarazioni, poi le coppie (nell'ordine in cui sono scritte:
+    # in una relazione «uno a uno» una coppia nuova scalza la precedente).
+    if data == "def_relazione":
         return (4, "", 0)
-    if data in ("evento_al", "evento_ogni"):
+    if data in ("fatto_rel_gioc", "fatto_rel_ent"):
         return (4, "", 1)
-    if data in ("demone_ogni", "demone_quando", "demone_dopo"):
-        return (4, "", 2)
-    if data == "def_argomento":
-        return (5, "", 1)
-    if data in ("def_png_ha", "def_di_scena", "def_anche_in"):
-        return (2, "o:" + (eid or ""), 6)
-    # 5 — dialoghi
-    if data in ("def_dialogo_inizio", "def_battuta", "def_opzione"):
+    # 5 — logica
+    if data == "def_procedura":
         return (5, "", 0)
+    if data == "def_regola":
+        return (5, "", 1)
+    if data in ("evento_al", "evento_ogni"):
+        return (5, "", 2)
+    if data in ("demone_ogni", "demone_quando", "demone_dopo"):
+        return (5, "", 3)
+    if data == "def_arrivo":
+        return (5, "", 4)
+    # 6 — dialoghi, poi gli argomenti di conversazione
+    if data in ("def_dialogo_inizio", "def_battuta", "def_opzione"):
+        return (6, "", 0)
+    if data == "def_argomento":
+        return (6, "", 1)
     return (8, "", 0)  # sconosciuto → verso il fondo, mai perso
+
+
+def _classifica_commento(riga, mondo):
+    """[Studio 1.5] Il commento '# valori di X: a, b' è di uno stato: nel riordino
+    resta con le frasi di quello stato (prima andava con la frase che lo seguiva,
+    qualunque fosse). None per ogni altro commento."""
+    m = _RE_VALORI_COMMENTO.match(riga)
+    if not m:
+        return None
+    vid = normalizza_nome(m.group("nome"))
+    if vid not in getattr(mondo, "variabili", {}) and vid not in (getattr(mondo, "stati_calcolati", None) or {}):
+        return None
+    return (3, "v:" + vid, 1)
 
 
 # Una direttiva d'inclusione occupa un'intera riga ('Includi "x.fav".' o
@@ -1683,11 +2130,27 @@ _RE_RIGA_INCLUDI = re.compile(r'^\s*Includi\s+(?:la\s+libreria\s+)?"(?:\\.|[^"\\
                               re.IGNORECASE)
 
 
-def _riordina_righe(righe, frasi):
+def _riordina_righe(righe, frasi, classifica_commento=None):
     """Cuore del riordino: dalle righe di UN file e dalle sue frasi classificate
     ({start, end, cls}, righe 1-based) rimonta il testo in ordine canonico. Sposta
-    blocchi VERBATIM (la frase con i commenti che la precedono): non rigenera nulla."""
+    blocchi VERBATIM (la frase con i commenti che la precedono): non rigenera nulla.
+    'classifica_commento' (riga → cls|None) dà un posto suo ai commenti che
+    appartengono a una frase precisa (i valori di uno stato)."""
     frasi = sorted(frasi, key=lambda f: f["start"])
+    # I commenti con un posto loro contano come frasi di una riga.
+    if classifica_commento is not None:
+        occupate = set()
+        for f in frasi:
+            occupate.update(range(f["start"], f["end"] + 1))
+        extra = []
+        for i, riga in enumerate(righe, 1):
+            if i in occupate or not riga.lstrip().startswith("#"):
+                continue
+            cls = classifica_commento(riga)
+            if cls is not None:
+                extra.append({"start": i, "end": i, "cls": cls})
+        if extra:
+            frasi = sorted(frasi + extra, key=lambda f: f["start"])
 
     # I gruppi (entità) si ordinano per PRIMA apparizione, non alfabeticamente.
     group_order = {}
@@ -1766,37 +2229,29 @@ def riordina_sorgente(percorso_file, sorgente=None):
     if _RE_HA_INCLUDI.search(sorgente):
         return {"ok": False,
                 "reason": "Il riordino è disponibile solo per file singoli (senza «Includi»)."}
-    diag = analizza_file_strutturato(percorso_file, sorgente=sorgente)
-    if not diag.get("ok"):
+    ctx = _contesto(percorso_file, sorgente)
+    if not ctx.diag.get("ok"):
         return {"ok": False, "reason": "Correggi gli errori del file prima di riordinare."}
-    mondo = compila_mondo(percorso_file, sorgente)
+    mondo = ctx.mondo
     if mondo is None:
         return {"ok": False, "reason": "Il file non compila."}
-    try:
-        simboli = costruisci_symbol_table(sorgente)
-        _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True, verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        tree = parser.parse(sorgente)
-    except Exception as e:  # pragma: no cover - difensivo
-        return {"ok": False, "reason": f"Riordino non riuscito: {e}"}
+    if ctx.albero is None:  # pragma: no cover - difensivo
+        return {"ok": False, "reason": "Riordino non riuscito: non riesco a leggere le frasi."}
 
-    # Frasi top-level ordinate per riga, con la chiave di ordinamento.
+    # Frasi top-level ordinate per riga, con la chiave di ordinamento. Senza
+    # «Includi» le righe del testo espanso sono quelle del file.
     frasi = []
-    for nodo in tree.children:
-        if not isinstance(nodo, Tree):
+    for f in ctx.frasi:
+        if f.riga is None:
             continue
-        meta = getattr(nodo, "meta", None)
-        line = getattr(meta, "line", None) if meta else None
-        if line is None:
-            continue
-        end = getattr(meta, "end_line", line) if meta else line
-        frasi.append({"start": int(line), "end": int(end or line),
-                      "cls": _autoformat_classifica(nodo.data, _tokens_per_tipo(nodo), mondo)})
+        meta = getattr(f.nodo, "meta", None)
+        fine = getattr(meta, "end_line", f.riga) or f.riga
+        frasi.append({"start": int(f.riga), "end": int(fine),
+                      "cls": _autoformat_classifica(f.data, f.tok, mondo)})
     if not frasi:
         return {"ok": True, "text": sorgente}
-    return {"ok": True, "text": _riordina_righe(sorgente.split("\n"), frasi)}
+    return {"ok": True, "text": _riordina_righe(sorgente.replace("\r\n", "\n").split("\n"), frasi,
+                                               lambda riga: _classifica_commento(riga, mondo))}
 
 
 
@@ -1823,7 +2278,10 @@ def _articolo_in_minuscolo(nome: str) -> str:
 
 def _quota(testo: str) -> str:
     """Avvolge il testo tra virgolette doppie con escape canonico (\\\" e \\\\)."""
-    interno = (testo or "").replace("\\", "\\\\").replace('"', '\\"')
+    # [Studio 1.5] Studio mostra le quadre letterali come le scrive l'autore («\\[5\\]»):
+    # tornano quadre letterali, non una barra rovesciata seguita da una quadra.
+    testo = (testo or "").replace("\\[", QUADRA_APERTA).replace("\\]", QUADRA_CHIUSA)
+    interno = testo.replace("\\", "\\\\").replace('"', '\\"')
     # [1.3.0 / M-6] A capo e parentesi quadre letterali tornano escape.
     interno = (interno.replace("\n", "\\n").replace(QUADRA_APERTA, "\\[")
                .replace(QUADRA_CHIUSA, "\\]"))
@@ -1905,7 +2363,7 @@ def _frase_posizione(nome: str, prep: str, luogo: str) -> str:
         _art, nucleo = _scomponi_articolo(luogo)
         luogo = nucleo or luogo
     sep = "" if p.endswith("'") else " "
-    return f"{nome} è {p}{sep}{luogo}."
+    return f"{nome} {_e(nome)} {p}{sep}{luogo}."
 
 
 _DEF_KIND_TESTO = {
@@ -1933,9 +2391,11 @@ def _frase_relazione(c, negato=False, togli=False):
     """[1.6.0 / B3] Ricostruisce la frase di relazione da un JSON {aName, base,
     prep, bName}. 'negato' per l'interrogazione negativa ('X non …'); 'togli' per
     la conseguenza di rimozione ('X non … più …')."""
-    sogg = c["aName"]
+    # I nomi a metà frase («la chiave», non «La chiave»): così chi compone la coppia
+    # può passare il nome com'è mostrato.
+    sogg = _m(c["aName"])
     base = c["base"]
-    coda = _articola_prep(c.get("prep"), c["bName"])
+    coda = _articola_prep(c.get("prep"), _m(c["bName"]))
     if togli:
         return f"{sogg} non {base} più {coda}"
     if negato:
@@ -1943,33 +2403,118 @@ def _frase_relazione(c, negato=False, togli=False):
     return f"{sogg} {base} {coda}"
 
 
+# I nomi di stati e contatori come li scrive l'autore (id → «la sete»), per la durata
+# di una serializzazione: li mette serializza_frase (da chi la chiama) e li leggono
+# _v/_V. Vuoto = si scrive il nome normalizzato, come fino a Studio 1.4.
+_NOMI_VARIABILI = {}
+# Come l'autore dice «in quel luogo» (id → «sulla plancia»), allo stesso modo.
+_FRASI_LUOGO = {}
+
+
+class _con_nomi:
+    """Per la durata del blocco, i nomi delle variabili (e i modi di dire i luoghi)
+    sono quelli dati: lo «stile» della storia per le frasi che si riscrivono."""
+
+    def __init__(self, nomi, luoghi=None):
+        self.nomi = nomi or {}
+        self.luoghi = luoghi
+        self.prima = None
+
+    def __enter__(self):
+        global _NOMI_VARIABILI, _FRASI_LUOGO
+        self.prima = (_NOMI_VARIABILI, _FRASI_LUOGO)
+        _NOMI_VARIABILI = self.nomi
+        if self.luoghi is not None:
+            _FRASI_LUOGO = self.luoghi
+        return self
+
+    def __exit__(self, *_):
+        global _NOMI_VARIABILI, _FRASI_LUOGO
+        _NOMI_VARIABILI, _FRASI_LUOGO = self.prima
+        return False
+
+
+def _in_luogo(nome):
+    """«in cucina», oppure — se l'autore lo dice in un altro modo — «sulla plancia»,
+    «nell'officina». 'nome' è il nome del luogo (con o senza articolo) o il suo id."""
+    frase = _FRASI_LUOGO.get(normalizza_nome(str(nome or "")))
+    return frase if frase else f"in {_nucleo_nome(nome)}"
+
+
+def _v(nome):
+    """Uno stato o un contatore a metà frase: «la sete» se l'autore lo dichiara con
+    l'articolo, altrimenti il nome com'è dato."""
+    nome = str(nome if nome is not None else "")
+    return _NOMI_VARIABILI.get(normalizza_nome(nome), nome)
+
+
+def _V(nome):
+    """Come _v, a inizio frase (con la maiuscola)."""
+    testo = _v(nome)
+    return testo[:1].upper() + testo[1:]
+
+
+# Le preposizioni semplici: dopo di loro il nome tiene il suo articolo («con la
+# chiave»). Tutte le altre sono articolate («sulla», «nel», «all'») e l'articolo
+# l'hanno già dentro («sulla tuta», non «sulla la tuta»).
+_PREP_SEMPLICI = frozenset({"in", "su", "a", "ad", "con", "per", "tra", "fra", "di", "da",
+                            "contro", "sopra", "sotto", "dentro", "dietro", "verso"})
+
+
+def _prep_piu_nome(prep, nome):
+    """«<prep> <nome>» senza il doppio articolo: con una preposizione articolata il
+    nome perde il suo («sulla» + «la tuta» → «sulla tuta»; «sull'» + «l'altare» →
+    «sull'altare»). Fino a Studio 1.4 una regola a due oggetti riscritta diventava
+    «usa la cella sulla La tuta»."""
+    p = str(prep or "").strip()
+    if not p:
+        return _m(nome)
+    if p.lower() in _PREP_SEMPLICI:
+        return f"{p} {_m(nome)}"
+    _art, nucleo = _scomponi_articolo(str(nome or ""))
+    return f"{p}{'' if p.endswith(chr(39)) else ' '}{nucleo or nome}"
+
+
+def _e(nome):
+    """La copula concordata col nome: «sono» per «I passi», «Gli attrezzi», «Le chiavi»
+    (la grammatica accetta tutte e due, ma l'autore scrive così), «è» per il resto."""
+    art, _nucleo = _scomponi_articolo(str(nome or "").strip())
+    return "sono" if (art or "").lower() in ("i", "gli", "le") else "è"
+
+
+def _m(nome):
+    """Un nome d'entità a metà frase: l'articolo iniziale va in minuscolo («se la
+    lampada è accesa», non «se La lampada è accesa»). I nomi propri restano."""
+    return _articolo_in_minuscolo(str(nome if nome is not None else ""))
+
+
 def _serializza_condizione(c):
-    """[Fase 6c] Condizione JSON (ricorsiva) → testo .fav canonico. Vincoli della
-    grammatica: NOT solo su has/prop/var/varEq (infisso «non»); contatori/gruppi non
-    negabili; AND='e', OR='oppure'; i gruppi composti dentro un altro composto
-    vanno fra parentesi. Solleva ValueError su forme non ammesse."""
+    """[Fase 6c] Condizione JSON (ricorsiva) → testo .fav canonico. AND='e',
+    OR='oppure'; i gruppi composti dentro un altro composto vanno fra parentesi. La
+    negazione è infissa dove la grammatica la offre («non ha», «non è», «non è
+    in»…); su tutto il resto è «non ( … )». Solleva ValueError su forme non ammesse."""
     op = c["op"]
     if op == "has":
-        return f"il giocatore ha {c['name']}"
+        return f"il giocatore ha {_m(c['name'])}"
     if op == "prop":
-        return f"{c['name']} è {c['prop']}"
+        return f"{_m(c['name'])} è {c['prop']}"
     if op == "var":
-        return f"{c['name']} è {c['value']}"
+        return f"{_v(c['name'])} è {c['value']}"
     if op == "varEq":
         # [0.34.0 / Tema 3] Confronto stato↔stato: 'X è come Y' (Y è un altro stato).
-        return f"{c['name']} è come {c['other']}"
+        return f"{_v(c['name'])} è come {_v(c['other'])}"
     if op == "playerIn":
         # [0.18.0 / B1] 'il giocatore è in [stanza]' (prep nuda + nucleo).
-        return f"il giocatore è in {_nucleo_nome(c['name'])}"
+        return f"il giocatore è {_in_luogo(c['name'])}"
     if op == "chance":
         # [v1.0.0 / Tema 2c] Probabilità: 'càpita (N su M)'.
         return f"càpita ({c['num']} su {c['den']})"
     if op == "objIn":
         # [1.3.0 / G-6] 'X è in <luogo>' / 'X è qui'.
-        return f"{c['name']} è {_luogo_di_condizione(c)}"
+        return f"{_m(c['name'])} è {_luogo_di_condizione(c)}"
     if op == "npcHas":
         # [1.3.0 / M-10] 'il personaggio ha X'.
-        return f"{c['npcName']} ha {c['name']}"
+        return f"{_m(c['npcName'])} ha {_m(c['name'])}"
     if op == "relation":
         # [1.6.0 / B3] 'il giocatore si fida di Saverio'.
         return _frase_relazione(c)
@@ -1983,47 +2528,57 @@ def _serializza_condizione(c):
             raise ValueError(f"Confronto di scorta sconosciuto: {cmp!r}.")
         return f"il giocatore ha {prefisso}{n} {name}"
     if op == "count":
-        cmp, v = c["cmp"], _serializza_operando(c["value"])
+        cmp, v, n = c["cmp"], _serializza_operando(c["value"]), _v(c["name"])
         if cmp == "==":
-            return f"{c['name']} è {v}"
+            return f"{n} è {v}"
         if cmp == "!=":  # [0.18.0 / B5] ≠
-            return f"{c['name']} non è {v}"
+            return f"{n} non è {v}"
         if cmp == ">=":
-            return f"{c['name']} è almeno {v}"
+            return f"{n} è almeno {v}"
         if cmp == ">":
-            return f"{c['name']} è più di {v}"
+            return f"{n} è più di {v}"
         if cmp == "<":
-            return f"{c['name']} è meno di {v}"
+            return f"{n} è meno di {v}"
         if cmp == "<=":  # [0.18.0 / B4] ≤
-            return f"{c['name']} è al massimo {v}"
+            return f"{n} è al massimo {v}"
         raise ValueError(f"Confronto contatore sconosciuto: {cmp!r}.")
     if op == "not":
         t = c["term"]
         if t["op"] == "has":
-            return f"il giocatore non ha {t['name']}"
+            return f"il giocatore non ha {_m(t['name'])}"
         if t["op"] == "prop":
-            return f"{t['name']} non è {t['prop']}"
+            return f"{_m(t['name'])} non è {t['prop']}"
         if t["op"] == "var":
-            return f"{t['name']} non è {t['value']}"
+            return f"{_v(t['name'])} non è {t['value']}"
         if t["op"] == "varEq":
             # [0.34.0 / Tema 3] Negazione del confronto stato↔stato.
-            return f"{t['name']} non è come {t['other']}"
+            return f"{_v(t['name'])} non è come {_v(t['other'])}"
         if t["op"] == "playerIn":
-            return f"il giocatore non è in {_nucleo_nome(t['name'])}"
+            return f"il giocatore non è {_in_luogo(t['name'])}"
         if t["op"] == "objIn":
-            return f"{t['name']} non è {_luogo_di_condizione(t)}"
+            return f"{_m(t['name'])} non è {_luogo_di_condizione(t)}"
         if t["op"] == "npcHas":
-            return f"{t['npcName']} non ha {t['name']}"
+            return f"{_m(t['npcName'])} non ha {_m(t['name'])}"
         if t["op"] == "relation":
             # [1.6.0 / B3] 'il giocatore non si fida di Vito'.
             return _frase_relazione(t, negato=True)
-        raise ValueError("La negazione è ammessa solo su possesso, proprietà, stato, posizione o relazione.")
+        # [0.18.0 / B7] Tutto il resto (un gruppo, un confronto, «càpita») si nega
+        # con le parentesi: 'non (la sete è 0 oppure il meteo è nebbia)'.
+        return f"non ({_serializza_condizione(t)})"
     if op in ("and", "or"):
         sep = " e " if op == "and" else " oppure "
+        termini = [t for t in c.get("terms", []) if t]
+        if not termini:
+            raise ValueError("Una condizione composta richiede almeno un termine.")
+
         def _grp(x):
             s = _serializza_condizione(x)
             return f"({s})" if x["op"] in ("and", "or") else s
-        return sep.join(_grp(t) for t in c["terms"])
+        return sep.join(_grp(t) for t in termini)
+    # [Studio 1.5] Una forma che questa versione non conosce ma che porta con sé il
+    # suo testo (letto dalla storia): si riscrive com'era.
+    if c.get("text"):
+        return str(c["text"])
     raise ValueError(f"Condizione non serializzabile: {op!r}.")
 
 
@@ -2036,57 +2591,75 @@ def _luogo_di_condizione(c) -> str:
         return "in inventario"
     if luogo == "nulla":
         return "nel nulla"
-    return f"in {_nucleo_nome(c.get('placeName') or luogo)}"
+    return _in_luogo(c.get('placeName') or luogo)
 
 
 def _serializza_conseguenza(c):
-    """[Fase 6c] Conseguenza JSON → testo .fav canonico. 'move' (spostamento) è
-    rimandato a 6c.3 (preposizione concordata): per ora solleva ValueError."""
+    """[Fase 6c] Conseguenza JSON → testo .fav canonico (senza il punto: lo
+    aggiunge chi compone la frase)."""
     op = c["op"]
     if op == "prop":
-        return f"{c['name']} è {c['prop']}"
+        return f"{_m(c['name'])} è {c['prop']}"
     if op == "var":
-        return f"{c['name']} è {c['value']}"
+        return f"{_v(c['name'])} è {c['value']}"
     if op == "varCopy":
         # [0.34.0 / Tema 3] Copia stato↔stato: 'X diventa Y' (Y è un altro stato).
-        return f"{c['name']} diventa {c['from']}"
+        return f"{_v(c['name'])} diventa {_v(c['from'])}"
     if op == "pick":
         # [0.32.0 / Tema 2b] Estrazione: 'X diventa uno fra a, b, c'.
         valori = [v for v in c.get("values", []) if str(v).strip()]
         if not valori:
             raise ValueError("«diventa uno fra …» richiede almeno un valore.")
-        return f"{c['name']} diventa uno fra {', '.join(valori)}"
+        return f"{_v(c['name'])} diventa uno fra {', '.join(valori)}"
     if op == "dark":
         # [0.33.0 / Tema 4a] Buio commutabile: '<stanza> diventa buia/illuminata'.
         # 'name' è il nome con articolo (ENTITA) → 'la radura diventa buia'.
-        return f"{c['name']} diventa {'buia' if c.get('dark') else 'illuminata'}"
+        return f"{_m(c['name'])} diventa {'buia' if c.get('dark') else 'illuminata'}"
     if op == "movePNG":
         # [0.25.0 / A5] Movimento di un personaggio. Adiacente → 'X cambia stanza';
         # deterministico → 'X va <prep> <stanza>' (prep articolata anti-doppio-articolo
         # come _frase_posizione; le stanze usano la prep nuda 'in' + nucleo).
-        nome = c["name"]
+        nome = _m(c["name"])
         if c.get("adjacent"):
             return f"{nome} cambia stanza"
         prep = c.get("prep")
         place = c.get("place")
-        if prep is None or place is None:
-            _art, nucleo = _scomponi_articolo(c.get("destName") or c.get("dest") or "")
-            prep, place = "in", (nucleo or (c.get("dest") or ""))
+        dove = c.get("destName") or c.get("dest") or ""
+        if prep is None or place is None or (dove and normalizza_nome(dove) in _FRASI_LUOGO):
+            if not dove:
+                raise ValueError("Movimento PNG senza destinazione (stanza).")
+            return f"{nome} va {_in_luogo(dove)}"
         if not place:
             raise ValueError("Movimento PNG senza destinazione (stanza).")
         nuda = prep.strip().lower() in ("in", "su", "a", "con", "per", "tra", "fra", "di", "da")
         if not nuda:
             _art, nucleo = _scomponi_articolo(place)
             place = nucleo or place
+        else:
+            place = _m(place)
         sep = "" if prep.endswith("'") else " "
         return f"{nome} va {prep}{sep}{place}"
     if op == "count":
         mode, v = c["mode"], c.get("value", 1)
         if mode == "diventa":
-            return f"{c['name']} diventa {_serializza_operando(v)}"
-        base = "aumenta" if mode == "aumenta" else "diminuisci"
+            return f"{_v(c['name'])} diventa {_serializza_operando(v)}"
+        # [1.3.0 / M-7] Moltiplicazione, divisione intera, resto. (Fino a Studio 1.4
+        # qui ogni modo che non fosse «aumenta» diventava «diminuisci»: una regola con
+        # «moltiplica la forza per 2», riscritta, toglieva 2 alla forza.)
+        if mode == "moltiplica":
+            return f"moltiplica {_v(c['name'])} per {_serializza_operando(v)}"
+        if mode == "dividi":
+            return f"dividi {_v(c['name'])} per {_serializza_operando(v)}"
+        if mode == "modulo":
+            return f"riduci {_v(c['name'])} modulo {_serializza_operando(v)}"
+        if mode not in ("aumenta", "diminuisci"):
+            raise ValueError(f"Operazione sul contatore sconosciuta: {mode!r}.")
         # Ometti 'di 1' (default); ogni operando dinamico è esplicito.
-        return f"{base} {c['name']}" + ("" if v == 1 else f" di {_serializza_operando(v)}")
+        return f"{mode} {_v(c['name'])}" + ("" if v == 1 else f" di {_serializza_operando(v)}")
+    if op == "limit":
+        # [1.3.0 / M-7] 'X resta fra A e B' (riporta il contatore nell'intervallo).
+        return (f"{_v(c['name'])} resta fra {_serializza_operando(c['min'])} "
+                f"e {_serializza_operando(c['max'])}")
     if op == "relation":
         # [1.6.0 / B3] 'il giocatore si fida di Vito' / '… non si fida più di Vito'.
         return _frase_relazione(c, togli=bool(c.get("remove")))
@@ -2095,20 +2668,20 @@ def _serializza_conseguenza(c):
         return f"esegui {c['name']}"
     if op == "unprop":
         # [1.3.0 / M-2] 'X non è più P'.
-        return f"{c['name']} non è più {c['prop']}"
+        return f"{_m(c['name'])} non è più {c['prop']}"
     if op == "link":
         # [1.3.0 / M-8] 'X collega D a Y'.
-        return f"{c['name']} collega {c['direction']} a {c['destName']}"
+        return f"{_m(c['name'])} collega {c['direction']} a {_m(c['destName'])}"
     if op == "unlink":
-        return f"{c['name']} non collega più {c['direction']}"
+        return f"{_m(c['name'])} non collega più {c['direction']}"
     if op == "give":
         # [1.3.0 / M-10] 'il personaggio ha X'.
-        return f"{c['npcName']} ha {c['name']}"
+        return f"{_m(c['npcName'])} ha {_m(c['name'])}"
     if op == "playerIn" or op == "teleport":
         # [0.18.0 / B2] Teletrasporto del giocatore: 'il giocatore è in [stanza]'.
         # [1.5.0 / C4] 'va in' mostra sempre la stanza, 'si ritrova in' mai.
         verbo = {"mostra": "va", "tace": "si ritrova"}.get(c.get("mode"), "è")
-        return f"il giocatore {verbo} in {_nucleo_nome(c['name'])}"
+        return f"il giocatore {verbo} {_in_luogo(c['name'])}"
     if op == "signal":
         # [1.5.0 / N6] 'segnala "gemito"'.
         return f"segnala {_quota(c['name'])}"
@@ -2127,57 +2700,85 @@ def _serializza_conseguenza(c):
         # La UI calcola già la preposizione concordata e la passa in prep/place
         # (come per l'op 'position'): inventario→«in inventario», nulla→«nel nulla»,
         # stanza→«in <nucleo>», contenitore/supporto→«nella/sul <nucleo>».
-        nome = c["name"]
-        prep = c.get("prep")
-        place = c.get("place")
-        if prep is not None and place is not None:
-            frase = _frase_posizione(nome, prep, place)
-            return frase[:-1] if frase.endswith(".") else frase
-        # Ripiego (spec senza prep/place, es. round-trip da lettura): deduco dal
-        # dest grezzo. Stanza/contenitore/supporto → prep nuda «in» + nucleo (sempre
-        # parsabile come ENTITA, anche se perde lo stile articolato).
+        nome = _m(c["name"])
         dest = (c.get("dest") or "").strip()
         if dest == "inventario":
             return f"{nome} è in inventario"
         if dest == "nulla":
             return f"{nome} è nel nulla"
+        # [Studio 1.5] Se l'autore ha già un suo modo di dire quel luogo («nella
+        # stiva», «sul tavolo»), si scrive così.
+        stile = _FRASI_LUOGO.get(normalizza_nome(c.get("destName") or dest)) if dest else None
+        if stile:
+            return f"{nome} è {stile}"
+        prep = c.get("prep")
+        place = c.get("place")
+        if prep is not None and place is not None:
+            frase = _frase_posizione(nome, prep, place)
+            return frase[:-1] if frase.endswith(".") else frase
+        # Ripiego (spec senza prep/place): prep nuda «in» + nucleo (sempre parsabile
+        # come ENTITA).
         if not dest:
             raise ValueError("Spostamento senza destinazione.")
-        _art, nucleo = _scomponi_articolo(c.get("destName") or dest)
-        return f"{nome} è in {nucleo or dest}"
+        return f"{nome} è {_in_luogo(c.get('destName') or dest)}"
+    # [Studio 1.5] Come per le condizioni: una forma sconosciuta col suo testo.
+    if c.get("text"):
+        return str(c["text"])
     raise ValueError(f"Conseguenza non serializzabile: {op!r}.")
 
 
+def _esito(spec, dove) -> str:
+    """[Studio 1.5] L'esito di un ramo, dopo i due punti: 'dire "…"' e le
+    conseguenze, oppure — quando non c'è un testo — le sole conseguenze (la frase
+    scatta in silenzio: 'Ogni due turni: aumenta la sete.'). Poi 'e poi dire "…"'
+    e 'e basta'. Fino a Studio 1.4 una frase senza «dire» si riscriveva con un
+    «dire ""» che non c'era."""
+    risposta = spec.get("response") or ""
+    conseguenze = [_serializza_conseguenza(c) for c in spec.get("consequences", [])]
+    if risposta:
+        parti = [f"dire {_quota(risposta)}"] + [" e adesso " + c for c in conseguenze]
+    elif conseguenze:
+        attacco = spec.get("lead")
+        prima = f"{attacco} {conseguenze[0]}" if attacco in ("adesso", "e adesso") else conseguenze[0]
+        parti = [prima] + [" e adesso " + c for c in conseguenze[1:]]
+    else:
+        raise ValueError(f"{dove}: scrivi che cosa dire, oppure almeno una conseguenza.")
+    if spec.get("thenSay"):
+        parti.append(f" e poi dire {_quota(spec['thenSay'])}")
+    if spec.get("stops"):
+        parti.append(" e basta")
+    return "".join(parti)
+
+
 def _serializza_regola(spec):
-    """[Fase 6c] Regola JSON → «Invece di VERBO [bersaglio] [se COND]: dire "…"
-    [e adesso …].»."""
+    """[Fase 6c] Regola JSON → «Invece di VERBO [bersaglio] [per la prima volta]
+    [se COND]: dire "…" [e adesso …] [; altrimenti …].»."""
     verbo = str(spec["verb"]).strip()
     fase = {"prima": "Prima", "dopo": "Dopo"}.get(spec.get("phase"), "Invece")   # [1.3.0 / M-9]
     # [1.5.0 / L10] Più verbi: 'Invece di usa oppure accendi …'.
     verbi = [str(v).strip() for v in (spec.get("verbs") or [verbo]) if str(v).strip()] or [verbo]
     parti = [f"{fase} di {' oppure '.join(verbi)}"]
     target = spec.get("target")
-    if target:
-        parti.append(" " + str(target["name"]))
+    if target and target.get("name"):
+        parti.append(" " + _m(target["name"]))
         if target.get("prep") and target.get("secondaryName"):
-            parti.append(f" {target['prep']} {target['secondaryName']}")
+            parti.append(" " + _prep_piu_nome(target["prep"], target["secondaryName"]))
     if spec.get("firstTime"):   # [1.5.0 / C3]
         parti.append(" per la prima volta")
     cond = spec.get("condition")
     if cond:
         parti.append(" se " + _serializza_condizione(cond))
-    parti.append(f": dire {_quota(spec.get('response', ''))}")
-    parti.append(_coda_esito(spec))
+    parti.append(": " + _esito(spec, "La regola"))
     altrimenti = spec.get("otherwise")   # [1.3.0 / M-9]
     if altrimenti:
-        parti.append(f" altrimenti dire {_quota(altrimenti.get('response', ''))}")
-        parti.append(_coda_esito(altrimenti))
+        parti.append("; altrimenti " + _esito(altrimenti, "Il ramo «altrimenti»"))
     parti.append(".")
     return "".join(parti)
 
 
 def _coda_esito(spec) -> str:
-    """[1.5.0] Le conseguenze, poi 'e poi dire "…"' e 'e basta'."""
+    """[1.5.0] Le conseguenze, poi 'e poi dire "…"' e 'e basta' (la coda di un ramo
+    che ha già il suo «dire»). Resta per chi la usava: vedi _esito."""
     parti = [" e adesso " + _serializza_conseguenza(c) for c in spec.get("consequences", [])]
     if spec.get("thenSay"):
         parti.append(f" e poi dire {_quota(spec['thenSay'])}")
@@ -2190,32 +2791,85 @@ def _serializza_evento(spec):
     """[Fase 6c] Evento JSON → «Al turno N: dire "…" […].» / «Ogni N turni: …»."""
     mode = spec["mode"]
     n = int(spec["n"])
-    testa = f"Al turno {n}" if mode == "al" else f"Ogni {n} turni"
-    parti = [f"{testa}: dire {_quota(spec.get('response', ''))}", _coda_esito(spec), "."]
-    return "".join(parti)
+    if n < 1:
+        raise ValueError("Un evento scatta da un turno in su: il numero dev'essere almeno 1.")
+    testa = f"Al turno {n}" if mode == "al" else f"Ogni {n} {'turno' if n == 1 else 'turni'}"
+    return f"{testa}: {_esito(spec, 'L’evento')}."
 
 
 def _serializza_demone(spec):
-    """[Livello 8] Demone JSON → «Ogni turno se [cond]: dire "…" […].» (a livello)
-    oppure «Quando [cond] diventa vera: dire "…" […].» (fronte di salita). La
-    condizione è obbligatoria (un demone sorveglia sempre una condizione)."""
+    """[Livello 8] Demone JSON → «Ogni turno se [cond]: dire "…" […].» (a livello),
+    «Quando [cond] diventa vera: …» (fronte di salita) oppure «N turni dopo che
+    [cond]: …» (un timer che parte da un fatto). La condizione è obbligatoria (un
+    demone sorveglia sempre una condizione)."""
     cond = spec.get("condition")
     if not cond:
         raise ValueError("Un demone richiede una condizione.")
     if spec["mode"] == "ogni":
         testa = "Ogni turno se " + _serializza_condizione(cond)
     elif spec["mode"] == "dopo":   # [1.3.0 / M-7]
-        n = int(spec.get("n", 0))
+        n = int(spec.get("n") or 0)
         testa = f"{n} {'turno' if n == 1 else 'turni'} dopo che " + _serializza_condizione(cond)
     else:
-        testa = "Quando " + _serializza_condizione(cond) + " diventa vera"
+        # «diventa vera» è facoltativo: chi non l'aveva scritto ('plain') resta senza.
+        testa = "Quando " + _serializza_condizione(cond) + ("" if spec.get("plain") else " diventa vera")
         if spec.get("firstTime"):   # [1.5.0 / C3]
             testa += " per la prima volta"
-    parti = [f"{testa}: dire {_quota(spec.get('response', ''))}", _coda_esito(spec), "."]
-    return "".join(parti)
+    return f"{testa}: {_esito(spec, 'Il demone')}."
 
 
-def serializza_frase(spec):
+def _serializza_arrivo(spec):
+    """[Studio 1.5 / motore 1.5] Arrivo JSON → «Quando il giocatore entra in STANZA
+    [per la prima volta] [se COND]: …». 'name' è il nome della stanza con l'articolo."""
+    testa = f"Quando il giocatore entra {_in_luogo(spec['name'])}"
+    if spec.get("firstTime"):
+        testa += " per la prima volta"
+    cond = spec.get("condition")
+    if cond:
+        testa += " se " + _serializza_condizione(cond)
+    return f"{testa}: {_esito(spec, 'L’arrivo')}."
+
+
+def _serializza_argomento(spec):
+    """[Studio 1.5 / motore 1.3] Argomento JSON → «Se chiedi a PERSONAGGIO di "k1"
+    oppure "k2" [se COND]: …». 'npcName' è il nome del personaggio com'è mostrato."""
+    chiavi = [str(k).strip() for k in (spec.get("keys") or []) if str(k).strip()]
+    if not chiavi:
+        raise ValueError("Un argomento richiede almeno una parola su cui chiedere.")
+    chi = _articola_prep("a", _m(spec["npcName"]))
+    testa = f"Se chiedi {chi} di " + " oppure ".join(_quota(k) for k in chiavi)
+    cond = spec.get("condition")
+    if cond:
+        testa += " se " + _serializza_condizione(cond)
+    return f"{testa}: {_esito(spec, 'L’argomento')}."
+
+
+def serializza_frase(spec, nomi_variabili=None, luoghi=None):
+    """Vedi _serializza_frase. Lo «stile» della storia è facoltativo:
+    'nomi_variabili' ({id → «la sete»}) fa scrivere stati e contatori con il loro
+    articolo, 'luoghi' ({id → «sulla plancia»}) i luoghi con la preposizione che usa
+    l'autore. Tutti e due vengono da stile_di(); senza, si scrive la forma neutra
+    («sete», «in plancia»), valida lo stesso."""
+    with _con_nomi(nomi_variabili if nomi_variabili is not None else _NOMI_VARIABILI,
+                   luoghi if luoghi is not None else _FRASI_LUOGO):
+        return _serializza_frase(spec)
+
+
+def nomi_variabili_di(percorso_file, sorgente=None):
+    """[Studio 1.5] {id → nome a metà frase} di stati e contatori della storia."""
+    return _contesto(percorso_file, sorgente).nomi_variabili
+
+
+def stile_di(percorso_file, sorgente=None):
+    """[Studio 1.5] (nomi_variabili, luoghi) della storia, per serializza_frase: come
+    l'autore scrive stati, contatori e luoghi. Dal contesto in cache."""
+    ctx = _contesto(percorso_file, sorgente)
+    if ctx.albero is None:
+        return {}, {}
+    return ctx.nomi_variabili, ctx.luoghi
+
+
+def _serializza_frase(spec):
     """[Favella Studio / Fase 6a] Genera la frase .fav canonica da una specifica
     strutturata. Ritorna {ok, text} oppure {ok:False, error}. Le op supportate:
       room_def    {name}
@@ -2252,7 +2906,7 @@ def serializza_frase(spec):
     try:
         op = (spec or {}).get("op")
         if op == "room_def":
-            return {"ok": True, "text": f"{spec['name']} è una stanza."}
+            return {"ok": True, "text": f"{spec['name']} {_e(spec['name'])} una stanza."}
         if op == "verb_decl":
             parola = str(spec["word"]).strip()
             coda = " senza oggetto" if spec.get("noObject") else ""
@@ -2272,7 +2926,7 @@ def serializza_frase(spec):
         if op == "object_def":
             kind = spec.get("kind", "oggetto")
             coda = _DEF_KIND_TESTO.get(kind, "una cosa")
-            return {"ok": True, "text": f"{spec['name']} è {coda}."}
+            return {"ok": True, "text": f"{spec['name']} {_e(spec['name'])} {coda}."}
         if op == "description":
             return {"ok": True, "text": _frase_descrizione(spec["name"], spec.get("text", ""))}
         if op == "connection":
@@ -2285,20 +2939,23 @@ def serializza_frase(spec):
             return {"ok": True, "text": _frase_posizione(
                 spec["name"], spec["prep"], spec["place"])}
         if op == "property":
-            return {"ok": True, "text": f"{spec['name']} è {spec['property']}."}
+            return {"ok": True, "text": f"{spec['name']} {_e(spec['name'])} {spec['property']}."}
         if op == "prendibile":
-            return {"ok": True, "text": f"{spec['name']} è prendibile."}
+            return {"ok": True, "text": f"{spec['name']} {_e(spec['name'])} prendibile."}
         if op == "carry_base":
             # [Livello 7] 'Il giocatore può portare N oggetti.' — limite base globale.
+            n = int(spec['value'])
             return {"ok": True,
-                    "text": f"Il giocatore può portare {int(spec['value'])} oggetti."}
+                    "text": f"Il giocatore può portare {n} {'oggetto' if n == 1 else 'oggetti'}."}
         if op == "carry_bonus":
             # [Livello 7] 'X dà N spazi.' — bonus di capacità dell'oggetto.
+            n = int(spec['value'])
             return {"ok": True,
-                    "text": f"{spec['name']} dà {int(spec['value'])} spazi."}
+                    "text": f"{spec['name']} dà {n} {'spazio' if n == 1 else 'spazi'}."}
         if op == "alias":
+            verbo = "si chiamano" if _e(spec['name']) == "sono" else "si chiama"
             return {"ok": True,
-                    "text": f"{spec['name']} si chiama anche {_quota(spec['alias'])}."}
+                    "text": f"{spec['name']} {verbo} anche {_quota(spec['alias'])}."}
         if op == "start":
             return {"ok": True, "text": f"Il giocatore comincia in {spec['name']}."}
         if op == "direction_decl":
@@ -2316,25 +2973,31 @@ def serializza_frase(spec):
             # [Favella Studio / Stati] 'X è uno stato.' — dichiara una variabile
             # globale enum-like. Il nome è scritto verbatim (il regex VARIABILE
             # tollera l'articolo opzionale, come per le ENTITA).
-            return {"ok": True, "text": f"{str(spec['name']).strip()} è uno stato."}
+            voluto = " (voluto)" if spec.get("intended") else ""
+            n = _V(str(spec['name']).strip())
+            return {"ok": True, "text": f"{n} {_e(n)} uno stato{voluto}."}
         if op == "state_init":
             # 'X è valore.' — valore iniziale di uno stato (def_stato_valore). Vale
             # anche per CAMBIARE il valore iniziale. Il valore è una PROPRIETA
             # (monoparola, minuscola).
-            return {"ok": True,
-                    "text": f"{str(spec['name']).strip()} è {str(spec['value']).strip()}."}
+            n = _V(str(spec['name']).strip())
+            return {"ok": True, "text": f"{n} {_e(n)} {str(spec['value']).strip()}."}
         if op == "counter_decl":
             # 'X è un contatore.' — contatore numerico (valore iniziale 0).
-            return {"ok": True, "text": f"{str(spec['name']).strip()} è un contatore."}
+            voluto = " (voluto)" if spec.get("intended") else ""
+            n = _V(str(spec['name']).strip())
+            return {"ok": True, "text": f"{n} {_e(n)} un contatore{voluto}."}
         if op == "counter_init":
             # [0.16.0 / B.2] 'X parte da N.' — valore iniziale di un contatore.
             return {"ok": True,
-                    "text": f"{str(spec['name']).strip()} parte da {int(spec['value'])}."}
+                    "text": f"{_V(str(spec['name']).strip())} "
+                            f"{'partono' if _e(_V(str(spec['name']).strip())) == 'sono' else 'parte'} "
+                            f"da {int(spec['value'])}."}
         if op == "clamp_decl":
             # [1.6.0 / Q1] 'X resta sempre fra A e B.' — invariante di clamp. 'min'/
             # 'max' sono operandi (un int letterale o {kind:'var'} → '[contatore]').
             return {"ok": True,
-                    "text": f"{str(spec['name']).strip()} resta sempre fra "
+                    "text": f"{_V(str(spec['name']).strip())} resta sempre fra "
                             f"{_serializza_operando(spec['min'])} e "
                             f"{_serializza_operando(spec['max'])}."}
         if op == "countable_decl":
@@ -2352,9 +3015,18 @@ def serializza_frase(spec):
             # [1.6.0 / B1] 'Ci sono N <plurale> in <luogo>.' — quantità iniziale in
             # una stanza o in un contenitore/supporto.
             prep = str(spec.get("prep", "in")).strip() or "in"
+            luogo = spec['place']
+            # [Studio 1.5] «nella scatola», non «in la scatola»: come l'autore lo dice
+            # di solito, oppure con la preposizione articolata.
+            stile = _FRASI_LUOGO.get(normalizza_nome(str(luogo or ""))) if prep.lower() == "in" else None
+            if stile:
+                dove = stile
+            elif prep.lower() in ("in", "su", "a", "di", "da"):
+                dove = con_preposizione(prep.lower(), str(luogo))
+            else:
+                dove = _prep_piu_nome(prep, luogo)
             return {"ok": True,
-                    "text": f"Ci sono {int(spec['n'])} {str(spec['name']).strip()} "
-                            f"{prep} {_articolo_in_minuscolo(spec['place'])}."}
+                    "text": f"Ci sono {int(spec['n'])} {str(spec['name']).strip()} {dove}."}
         if op == "relation_decl":
             # [1.6.0 / B3] '"si fida di" è una relazione molti a molti [ed è reciproca].'
             arieta = str(spec.get("arity", "molti-a-molti")).replace("-", " ").strip()
@@ -2390,18 +3062,93 @@ def serializza_frase(spec):
             return {"ok": True, "text": _serializza_evento(spec)}
         if op == "demon":
             return {"ok": True, "text": _serializza_demone(spec)}
+        if op == "arrival":
+            # [Studio 1.5] 'Quando il giocatore entra in X [per la prima volta] [se …]: …'
+            return {"ok": True, "text": _serializza_arrivo(spec)}
+        if op == "topic":
+            # [Studio 1.5] 'Se chiedi a X di "…" [oppure "…"] [se …]: …'
+            return {"ok": True, "text": _serializza_argomento(spec)}
+        if op == "computed_state":
+            # [Studio 1.5 / motore 1.5] 'X è V quando COND.' — uno stato calcolato.
+            cond = spec.get("condition")
+            if not cond:
+                raise ValueError("Uno stato calcolato richiede una condizione.")
+            return {"ok": True,
+                    "text": f"{_V(str(spec['name']).strip())} {_e(_V(str(spec['name']).strip()))} "
+                            f"{str(spec['value']).strip()} quando {_serializza_condizione(cond)}."}
+        # --- [Studio 1.5] Presentazione e impostazioni della storia -------------
+        if op == "title":
+            return {"ok": True, "text": f"Il titolo è {_quota(spec.get('text', ''))}."}
+        if op == "author":
+            return {"ok": True, "text": f"L'autore è {_quota(spec.get('text', ''))}."}
+        if op == "prologue":
+            return {"ok": True, "text": f"Il prologo è {_quota(spec.get('text', ''))}."}
+        if op == "ifid":
+            ifid = str(spec.get("text", "")).strip().upper()
+            if not re.fullmatch(r"[A-Z0-9-]{8,63}", ifid):
+                raise ValueError("L'IFID ha da 8 a 63 lettere maiuscole, cifre e trattini "
+                                 "(per esempio un UUID).")
+            return {"ok": True, "text": f"L'IFID è {_quota(ifid)}."}
+        if op == "status_line":
+            return {"ok": True, "text": f"La riga di stato è {_quota(spec.get('text', ''))}."}
+        if op == "message":
+            chiave = " ".join(str(spec["key"]).lower().split())
+            return {"ok": True,
+                    "text": f"Il messaggio {_quota(chiave)} è {_quota(spec.get('text', ''))}."}
+        if op == "text_def":
+            nome = " ".join(str(spec["name"]).split())
+            if not nome:
+                raise ValueError("Dai un nome al testo: lo richiamerai con [nome].")
+            return {"ok": True,
+                    "text": f"Il testo {_quota(nome)} è {_quota(spec.get('text', ''))}."}
+        if op == "anonymous_exits":
+            return {"ok": True, "text": "Le uscite nominano solo le stanze visitate."}
+        if op == "demons_end_turn":
+            return {"ok": True, "text": "I demoni guardano la fine del turno."}
+        if op == "free_verb":
+            # 'esamina non fa passare il tempo' (il verbo va fra virgolette).
+            return {"ok": True,
+                    "text": f"{_quota(str(spec['word']).strip())} non fa passare il tempo."}
+        # --- [Studio 1.5] Altre frasi sugli oggetti ------------------------------
+        if op == "light_source":
+            return {"ok": True, "text": f"{spec['name']} illumina."}
+        if op == "scenery":
+            art, _nuc = _scomponi_articolo(spec["name"])
+            copula = "sono" if (art or "").lower() in ("i", "gli", "le") else "è"
+            return {"ok": True, "text": f"{spec['name']} {copula} di scena."}
+        if op == "also_in":
+            frase = _frase_posizione(spec["name"], spec.get("prep") or "in", spec["place"])
+            # '… è anche in …': la stessa frase di posizione, con «anche».
+            return {"ok": True, "text": frase.replace(" è ", " è anche ", 1)}
+        if op == "inventory_start":
+            return {"ok": True, "text": f"Il giocatore ha {_m(spec['name'])}."}
+        if op == "npc_holds":
+            return {"ok": True, "text": f"{spec['npc']} ha {_m(spec['name'])}."}
+        if op == "initial_appearance":
+            art, nucleo = _scomponi_articolo(spec["name"])
+            info = _PREP_DI.get(art) if art else None
+            if info and nucleo:
+                prep, attaccata = info
+                testa = f"{prep}{nucleo}" if attaccata else f"{prep} {nucleo}"
+            else:
+                testa = f"di {spec['name']}"
+            return {"ok": True, "text": f"Il posto {testa} è {_quota(spec.get('text', ''))}."}
         if op == "npc_decl":
             # [Fase 6b] 'X è un personaggio.' — promuove un oggetto a NPC.
-            return {"ok": True, "text": f"{spec['name']} è un personaggio."}
+            return {"ok": True, "text": f"{spec['name']} {_e(spec['name'])} un personaggio."}
         if op == "dialogue_start":
             # [Fase 6b] 'Il dialogo di X comincia con "nodo".' — nodo d'ingresso.
             return {"ok": True,
                     "text": _frase_dialogo_inizio(spec["name"], spec["node"])}
         if op == "node_line":
             # [Fase 6b] 'X al nodo "n" dice "battuta".' — battuta dell'NPC al nodo.
+            # [Studio 1.5 / motore 1.0] Con 'condition' è una battuta condizionale:
+            # '… dice "…" se COND.' (la prima vera vince, la base fa da ripiego).
+            cond = spec.get("condition")
+            coda = (" se " + _serializza_condizione(cond)) if cond else ""
             return {"ok": True,
                     "text": f"{spec['speaker']} al nodo {_quota(spec['node'])} "
-                            f"dice {_quota(spec.get('line', ''))}."}
+                            f"dice {_quota(spec.get('line', ''))}{coda}."}
         if op == "dialogue_option":
             # [Fase 6b] 'Al nodo "n" l'opzione "t" [se …] conduce/chiude […].'
             return {"ok": True, "text": _serializza_opzione(spec)}
@@ -2487,24 +3234,12 @@ def sorgenti_vive(sorgenti):
 def _analizza_storia(percorso_radice, sorgente=None):
     """(mondo, albero, mappa_righe) della storia intera: il Mondo compilato più
     l'albero del parser con le posizioni, e la mappa riga-espansa → (file, riga).
-    None se la storia non compila."""
-    diag = analizza_file_strutturato(percorso_radice, sorgente=sorgente)
-    if not diag.get("ok"):
+    None se la storia non compila. [Studio 1.5] Dal contesto in cache: il Mondo è
+    condiviso, va solo letto."""
+    ctx = _contesto(percorso_radice, sorgente)
+    if ctx.mondo is None or ctx.albero is None:
         return None
-    mondo = compila_mondo(percorso_radice, sorgente)
-    if mondo is None:
-        return None
-    try:
-        testo, mappa, _err = _espandi_inclusioni_seedable(percorso_radice, sorgente)
-        simboli = costruisci_symbol_table(testo)
-        _cp, nomi_dir, _de = valida_direzioni_dichiarate(simboli.coppie_direzioni, simboli)
-        parser = costruisci_parser(simboli.tutti, simboli.variabili, nomi_dir,
-                                   propagate_positions=True, verbi_multi=simboli.verbi_multi,
-                                   relazioni=simboli.relazioni, procedure=simboli.procedure)
-        albero = parser.parse(testo)
-    except Exception:
-        return None
-    return mondo, albero, mappa
+    return ctx.mondo, ctx.albero, ctx.mappa
 
 
 def _dentro_la_cartella(percorso, radice):
@@ -2541,7 +3276,8 @@ def _frasi_di_primo_livello(albero, mappa, percorso_radice):
         _f2, r_fine = mappa[min(max(fine, 1), len(mappa)) - 1]
         if not _dentro_la_cartella(f_o, percorso_radice):
             continue
-        frasi.append({"nodo": nodo, "file": f_o, "start": int(r_o), "end": int(r_fine)})
+        frasi.append({"nodo": nodo, "file": f_o, "start": int(r_o), "end": int(r_fine),
+                      "col": getattr(meta, "column", None), "endCol": getattr(meta, "end_column", None)})
     return frasi
 
 
@@ -2573,7 +3309,8 @@ def riordina_storia(percorso_radice, sorgente=None):
             return {"ok": False, "files": [],
                     "reason": f"Impossibile leggere «{os.path.basename(percorso)}»: {e}"}
         if frasi or any(_RE_RIGA_INCLUDI.match(r) for r in originale.split("\n")):
-            nuovo = _riordina_righe(originale.split("\n"), frasi)
+            nuovo = _riordina_righe(originale.split("\n"), frasi,
+                                    lambda riga: _classifica_commento(riga, mondo))
         else:
             nuovo = originale   # solo commenti: non c'è niente da riordinare
         files.append({"path": percorso, "text": nuovo,
@@ -2777,6 +3514,15 @@ _CATEGORIE_FRASE = {
 }
 
 
+def _span_frase(f):
+    """Lo span di una frase di primo livello, con le colonne se ci sono."""
+    span = {"file": f["file"], "line": f["start"], "endLine": f["end"]}
+    if isinstance(f.get("col"), int) and isinstance(f.get("endCol"), int):
+        span["col"] = f["col"]
+        span["endCol"] = f["endCol"]
+    return span
+
+
 def riferimenti_entita(percorso_radice, sorgente, nome):
     """[Studio 1.1] Tutte le frasi (di primo livello) che citano una stanza o un
     oggetto, ciascuna con la categoria, l'anteprima e lo span: è ciò che porterebbe
@@ -2797,7 +3543,7 @@ def riferimenti_entita(percorso_radice, sorgente, nome):
         tok = _tokens_per_tipo(f["nodo"])
         frasi.append({"data": f["nodo"].data, "tok": tok,
                       "ids": {normalizza_nome(str(t)) for t in tok.get("ENTITA", [])},
-                      "span": {"file": f["file"], "line": f["start"], "endLine": f["end"]}})
+                      "span": _span_frase(f)})
 
     scelte = [f for f in frasi if vid in f["ids"]]
     # Un personaggio: anche le risposte dei nodi in cui parla.

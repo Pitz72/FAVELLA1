@@ -31,14 +31,20 @@ spesso e visibile.
 
 == La grandezza
 
-Tutta l'interfaccia si ingrandisce dall'80 al 200 per cento: #tasto("Ctrl", "+") e
+Tutta l'interfaccia si ingrandisce dall'80 al 300 per cento: #tasto("Ctrl", "+") e
 #tasto("Ctrl", "−"), oppure #ui[A+] e #ui[A−] nel menu. #tasto("Ctrl", "0") (o
 #ui[Consigliata]) torna al 110 per cento, la grandezza consigliata. La grandezza attuale
 si legge in basso a destra, nella barra di stato.
 
 Quando lo spazio non basta — finestra stretta o interfaccia molto ingrandita — la barra
 in alto si stringe da sola: i pulsanti restano, come icone, e il loro nome si legge
-passandoci sopra (e lo leggono i lettori di schermo).
+passandoci sopra (e lo leggono i lettori di schermo). Anche il resto si dispone in
+colonna: con #ui[Testo accanto] il testo va sotto il pannello, nella #ui[Prova] il
+racconto viene prima di tutto, e le finestre di dialogo che non ci stanno scorrono per
+intero.
+
+Con il #ui[Contrasto elevato] di Windows (colori forzati) i pulsanti hanno il loro
+bordo e il fuoco resta sempre visibile.
 
 == Tutto da tastiera
 
@@ -57,15 +63,24 @@ passandoci sopra (e lo leggono i lettori di schermo).
   [Schede dei file], [#tasto("←") #tasto("→") fra le schede, #tasto("Canc") chiude.],
   [Menu], [#tasto("↓") apre (sul nome del file), le frecce scorrono, #tasto("Invio")
     sceglie, #tasto("Esc") chiude.],
-  [Finestre], [Il fuoco resta dentro la finestra finché è aperta; #tasto("Esc") la chiude
-    e il fuoco torna dov'era.],
-  [Mappa], [Le stesse cose si fanno dalla scheda di ogni stanza, nel riquadro
+  [Finestre], [Il fuoco resta dentro la finestra finché è aperta (il resto della pagina
+    non si raggiunge); #tasto("Esc") la chiude e il fuoco torna dov'era.],
+  [Testo], [#tasto("Tab") rientra il testo: per uscire premi #tasto("Esc") e poi
+    #tasto("Tab"), oppure #tasto("Ctrl", "M"). #tasto("F8") va al problema seguente.],
+  [Prova], [#tasto("PagSu") e #tasto("PagGiù") nel campo del comando scorrono il
+    racconto; dopo ogni risposta il fuoco resta dov'era, o va alla prima risposta di un
+    dialogo.],
+  [Mappa], [#tasto("Tab") passa da una stanza all'altra, #tasto("Invio") la apre, le
+    frecce la spostano. Le stesse cose si fanno dalla scheda di ogni stanza, nel riquadro
     #ui[Uscite].],
 )
 
 == Lettori di schermo
 
 Ogni pulsante e ogni campo ha il suo nome, anche quelli che si vedono solo come icone.
-Le finestre di dialogo si annunciano come tali, gli avvisi vengono letti quando
-compaiono, e il racconto della partita nella sezione #ui[Prova] è annunciato man mano
-che il gioco risponde: si può provare una storia senza guardare lo schermo.
+Le finestre di dialogo si annunciano come tali, col loro sottotitolo; gli avvisi vengono
+letti una volta sola quando compaiono (gli errori subito) e restano finché il puntatore
+o il fuoco ci stanno sopra; il racconto della partita nella sezione #ui[Prova] è
+annunciato man mano che il gioco risponde: si può provare una storia senza guardare lo
+schermo. Il titolo della finestra dice sempre il file, la sezione e se ci sono modifiche
+da salvare: lo leggi anche con #tasto("Alt", "Tab").

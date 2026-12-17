@@ -18,16 +18,18 @@ import type {
   WorldRelations,
   WorldDialogues,
   WorldWords,
+  WorldStory,
   WorldWinnability,
   Pulsantiera,
   OutlineExit,
+  OutlineRoom,
   ReferencesResult,
-  UpdaterStatus
-} from '../../shared/protocol'
+  UpdaterStatus, EngineOutputEvent} from '../../shared/protocol'
 import { FAVELLA_LANG_ID } from './monaco/favella-language'
 import { SEZIONI, type Sezione } from './sezioni'
 import {
   chiave,
+  normalizza,
   stessoFile,
   nomeFile,
   cartellaDi,
@@ -40,13 +42,14 @@ import {
   conEstensione,
   type GrafoInclusioni
 } from './utils/progetto'
-import { calcolaContenuti, type Modifica, type FileDaModificare } from './utils/modifiche'
-import { idDiNome } from './utils/posizione'
+import { calcolaContenuti, type Modifica, type FileDaModificare, stessaFrase } from './utils/modifiche'
+import { idDiNome, nomeValido } from './utils/posizione'
 import { ASPETTO_PREDEFINITO, isAspetto, type Aspetto } from './aspetto'
 
 /** Vista attiva del dock destro (null = dock chiuso). */
 export type RightTab =
   | 'gioca'
+  | 'presentazione'
   | 'mappa'
   | 'stanze'
   | 'stato'
@@ -148,7 +151,7 @@ interface StudioState {
   // Dock destro (Fasi 3-4): quale vista è attiva
   rightTab: RightTab
   // Gioco (Fase 3)
-  gameLines: string[]
+  gameLines: RigaRacconto[]
   gameState: GameState | null
   gameButtons: Pulsantiera | null
   gameRunning: boolean
@@ -186,6 +189,9 @@ interface StudioState {
   dialoguesLoading: boolean
   words: WorldWords | null
   wordsLoading: boolean
+  // [Studio 1.5] La presentazione e le impostazioni della storia.
+  story: WorldStory | null
+  storyLoading: boolean
   // [1.6.0] Grafo di vincibilità (una vista del .fav): caricato dall'overlay della mappa.
   winnability: WorldWinnability | null
   winnabilityLoading: boolean
@@ -196,6 +202,17 @@ interface StudioState {
   // `destinazioneNuovi` è il file che riceve le cose nuove (null = il file aperto).
   inclusioniDisco: GrafoInclusioni
   revisione: number
+  /** Sale a ogni editError nuovo (anche uguale al precedente): la Finestra mostra solo i suoi. */
+  editErrorN: number
+  /**
+   * [Studio 1.5] La revisione del testo su cui sono stati calcolati i modelli dei pannelli
+   * (e quindi le righe delle loro frasi). Una modifica fatta da un pannello vale solo se
+   * il testo è ancora quello: altrimenti la riga indicata potrebbe essere un'altra frase.
+   */
+  modelliRev: number
+  /** La mappa del mondo GIOCATO (la Prova, la finestra di gioco); `worldGraph` è sempre il testo. */
+  sessionGraph: WorldGraph | null
+  loadSessionGraph: () => Promise<void>
   destinazioneNuovi: string | null
   // [Studio 0.10] Interfaccia a sezioni: il testo si può affiancare ai pannelli
   // visuali; la Prova ha una colonna a lato (partita / mappa / debug); la
@@ -234,6 +251,8 @@ interface StudioState {
   guardiaNonSalvati: () => Promise<boolean>
   openProject: () => Promise<void>
   openStory: () => Promise<void>
+  /** [Studio 1.5] Apre la storia passata dal sistema (doppio clic su un .fav). */
+  openRequestedStory: () => Promise<void>
   newProject: () => Promise<void>
   /** [1.2.1] La storia d'esempio della guida. */
   openExample: () => Promise<void>
@@ -291,6 +310,7 @@ interface StudioState {
   // Editor dialoghi/NPC (Fase 6b)
   loadDialogues: () => Promise<void>
   loadWords: () => Promise<void>
+  loadStory: () => Promise<void>
   // [1.6.0] Analisi di vincibilità (overlay/pannello della mappa).
   loadWinnability: () => Promise<void>
   mapAddConnection: (
@@ -317,7 +337,12 @@ interface StudioState {
   // [Studio 1.1] Il cuore delle modifiche: applica N modifiche, anche su file diversi.
   // [Studio 1.2] `etichetta` dice che cosa è cambiato (per «Annulla»); `senzaStorico`
   // la tiene fuori dalla pila (lo usa l'annulla stesso).
-  applica: (mods: Modifica[], etichetta?: string, senzaStorico?: boolean) => Promise<boolean>
+  /**
+   * `rev`: la revisione del testo su cui sono state calcolate le modifiche (di solito
+   * `modelliRev` al momento del clic). Se il testo nel frattempo è cambiato, niente si
+   * scrive: si ricaricano i pannelli e si chiede di ripetere.
+   */
+  applica: (mods: Modifica[], etichetta?: string, senzaStorico?: boolean, rev?: number) => Promise<boolean>
   // [Studio 1.2] Toglie una frase e ne scrive un'altra in coda, in un passo solo (per gli
   // spostamenti verso una stanza o un contenitore definiti più in basso).
   spostaInCoda: (vecchia: OutlineSpan | null, spec: SerializeSpec, etichetta?: string) => Promise<boolean>
@@ -325,20 +350,27 @@ interface StudioState {
   nomeOccupato: (nome: string) => string | null
   ricarica: () => Promise<void>
   // Editor oggetti (6a.4): genera/sostituisce o elimina una frase.
-  applyStatement: (spec: SerializeSpec, span?: OutlineSpan | null) => Promise<void>
+  /** true = scritta; false = non scritta (il perché è in editError). */
+  applyStatement: (spec: SerializeSpec, span?: OutlineSpan | null) => Promise<boolean>
   deleteStatement: (span: OutlineSpan, etichetta?: string) => Promise<void>
   // [1.2.3 / motore 1.5] Toglie UN nome a un oggetto o a un personaggio. Se la frase ne
   // elenca altri («si chiamano anche "a", "b" e "c"»), la riscrive con quelli che restano.
   togliNome: (entita: string, nome: OutlineProperty, tutti: OutlineProperty[]) => Promise<void>
   // Editor dialoghi (6b): appende PIÙ frasi in un solo edit (es. un nodo = battuta
   // + nodo d'ingresso + opzioni), evitando lo staleness degli span fra edit separati.
-  appendStatements: (specs: SerializeSpec[]) => Promise<void>
+  appendStatements: (specs: SerializeSpec[]) => Promise<boolean>
+  /**
+   * [Studio 1.5] Più frasi in UNA modifica (un solo passo d'annullamento, nessuna riga
+   * che slitta fra l'una e l'altra): ogni voce sostituisce la frase di `span`, la toglie
+   * (`elimina`) o, senza span, si aggiunge in fondo.
+   */
+  scriviFrasi: (voci: { spec?: SerializeSpec; span?: OutlineSpan | null; elimina?: boolean }[], etichetta?: string) => Promise<boolean>
   // [Studio 1.1] Riordina il testo in modo sensato: ogni file della storia, nel suo file.
   riordinaStoria: () => Promise<void>
   // [Studio 1.1] Rinomina una stanza/un oggetto in tutte le frasi che lo citano.
   rinominaElemento: (nome: string, nuovoNome: string) => Promise<boolean>
   riferimentiElemento: (nome: string) => Promise<ReferencesResult | null>
-  eliminaFrasi: (spans: OutlineSpan[], etichetta?: string) => Promise<boolean>
+  eliminaFrasi: (spans: OutlineSpan[], etichetta?: string, rev?: number) => Promise<boolean>
   // [Fase 7] Esporta la storia come HTML autoportante (dialogo di salvataggio).
   exportGame: () => Promise<void>
   // Rinomina un nodo di dialogo PROPAGANDO il nuovo nome a tutte le frasi che lo
@@ -380,20 +412,63 @@ const OPPOSTE_VERTICALI: Record<string, string> = {
  * motore «  N. testo»): nell'IDE le opzioni sono rese come bottoni, quindi nel
  * testo sarebbero un doppione. La battuta dell'NPC (senza numero) resta.
  */
-const RE_OPZIONE_DIALOGO = /^\s*\d+\.\s/
+/** Una riga del racconto della Prova, col suo tipo (vedi righeConsole). */
+export interface RigaRacconto {
+  tipo: 'stanza' | 'comando' | 'testo' | 'vuota' | 'errore' | 'fine'
+  testo: string
+}
 
-function righeConsole(output: string): string[] {
-  if (!output) return []
-  const righe = output
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .filter((l) => !RE_OPZIONE_DIALOGO.test(l))
-  while (righe.length && righe[righe.length - 1] === '') righe.pop()
+// Senza eventi (un motore vecchio): le opzioni numerate dei dialoghi hanno i loro pulsanti.
+const RE_OPZIONE_DIALOGO = /^ {2}\d+\. /
+
+/**
+ * [Studio 1.5] Il racconto dagli EVENTI del motore, ognuno col suo tipo: il titolo di una
+ * stanza è un titolo, le opzioni di un dialogo non si ripetono (hanno i loro pulsanti), il
+ * resto è testo. Prima lo si indovinava dal testo: una descrizione con «1. …» perdeva la
+ * riga, e «> …» o «--- … ---» scritti dall'autore diventavano un comando o un titolo.
+ */
+function righeConsole(output: string, eventi?: EngineOutputEvent[]): RigaRacconto[] {
+  const righe: RigaRacconto[] = []
+  if (eventi && eventi.length > 0) {
+    for (const ev of eventi) {
+      if (ev.tipo === 'opzione' || (ev.tipo as string) === 'segnale' || (ev.tipo as string) === 'stato') continue
+      if (ev.stacco && righe.length > 0) righe.push({ tipo: 'vuota', testo: '' })
+      if ((ev.tipo as string) === 'comando') {
+        righe.push({ tipo: 'comando', testo: ev.testo })
+        continue
+      }
+      for (const l of ev.testo.replace(/\r\n?/g, '\n').split('\n')) {
+        if (ev.tipo === 'stanza' || (ev.tipo === 'intestazione' && /^-{3}.*-{3}$/.test(l.trim()))) {
+          // Il titolo di una stanza, e quello della storia in testa: titoli veri.
+          righe.push({ tipo: 'stanza', testo: l.trim().replace(/^-{3}\s*(.*?)\s*-{3}$/, '$1') })
+        } else if (ev.tipo === 'errore') {
+          righe.push({ tipo: 'errore', testo: l })
+        } else if (ev.tipo === 'fine') {
+          righe.push({ tipo: l === '' ? 'vuota' : 'fine', testo: l })
+        } else {
+          righe.push({ tipo: l === '' ? 'vuota' : 'testo', testo: l })
+        }
+      }
+    }
+  } else if (output) {
+    for (const l of output.replace(/\r\n?/g, '\n').split('\n')) {
+      if (RE_OPZIONE_DIALOGO.test(l)) continue
+      const titolo = /^---\s*(.+?)\s*---$/.exec(l)
+      righe.push(titolo ? { tipo: 'stanza', testo: titolo[1] } : { tipo: l === '' ? 'vuota' : 'testo', testo: l })
+    }
+  }
+  while (righe.length && righe[righe.length - 1].tipo === 'vuota') righe.pop()
+  while (righe.length && righe[0].tipo === 'vuota') righe.shift()
   return righe
 }
 
+/**
+ * Il messaggio di un errore, senza il prefisso tecnico che Electron aggiunge agli errori
+ * che passano fra le finestre («Error invoking remote method 'rpc': Error: …»).
+ */
 function messaggioErrore(e: unknown): string {
-  return e instanceof Error ? e.message : String(e)
+  const testo = e instanceof Error ? e.message : String(e)
+  return testo.replace(/^Error invoking remote method '[^']+':\s*(?:\w*Error:\s*)?/, '')
 }
 
 // [Studio 0.10] Preferenze d'interfaccia: persistite, best-effort.
@@ -417,7 +492,7 @@ function salvaPref(chiave: string, valore: unknown): void {
   }
 }
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
-const isZoom = (v: unknown): v is number => typeof v === 'number' && v >= 0.8 && v <= 2
+const isZoom = (v: unknown): v is number => typeof v === 'number' && v >= 0.8 && v <= 3
 const isLato = (v: unknown): v is 'stato' | 'mappa' | 'debug' => v === 'stato' || v === 'mappa' || v === 'debug'
 // L'ultima sotto-scheda aperta in ogni sezione (si riparte da dove si era).
 const ultimaSotto: Partial<Record<Sezione, Exclude<RightTab, null>>> = {}
@@ -498,7 +573,13 @@ async function serializza(
   spec: SerializeSpec
 ): Promise<{ ok: true; testo: string } | { ok: false; errore: string }> {
   try {
-    const r = await window.favella.serializeStatement(spec)
+    // [Studio 1.5] Con la storia davanti, il motore scrive la frase nello stile dell'autore
+    // (gli articoli di stati e contatori, le preposizioni dei luoghi). Non costa una
+    // compilazione: lo stile viene dalla stessa analisi che alimenta i pannelli.
+    const ctx = contestoStoria(useStudio.getState())
+    const r = ctx
+      ? await window.favella.serializeStatement(spec, ctx.radice, ctx.sorgente, ctx.fonti)
+      : await window.favella.serializeStatement(spec)
     if (!r.ok || !r.text) return { ok: false, errore: r.error ?? 'Operazione non riuscita.' }
     return { ok: true, testo: r.text }
   } catch (e) {
@@ -532,6 +613,19 @@ async function preparaDirezione(
   return { ok: true, dichiarazione: r.testo + '\n', opposta: opp }
 }
 
+/**
+ * [Studio 1.5] Il ritorno automatico di un collegamento nuovo non deve rubare un'uscita
+ * che l'altra stanza ha già verso un'altra parte: il motore la sovrascriveva in silenzio
+ * (e l'altro collegamento diventava a senso unico). Un messaggio, o null se va bene.
+ */
+function ritornoOccupato(outline: Outline, da: OutlineRoom, a: OutlineRoom, opposta: string, ignora?: OutlineExit): string | null {
+  if (!opposta || da.id === a.id) return null
+  const gia = a.exits.find((e) => e.direction === opposta && e.to !== da.id && e !== ignora)
+  if (!gia) return null
+  const verso = outline.rooms.find((r) => r.id === gia.to)?.name ?? gia.to
+  return `Il ritorno passerebbe da ${opposta} di «${a.name}», che porta già a «${verso}»: scegli un’altra direzione, oppure spunta «senza ritorno».`
+}
+
 let contatoreAvvisi = 0
 
 /** Questa finestra: lo Studio o la finestra di gioco a parte (caricata con #game). */
@@ -554,6 +648,7 @@ const PROGETTO_VUOTO: Partial<StudioState> = {
   gameError: null,
   editError: null,
   worldGraph: null,
+  sessionGraph: null,
   worldSnapshot: null,
   debugHistory: [],
   outline: null,
@@ -562,6 +657,7 @@ const PROGETTO_VUOTO: Partial<StudioState> = {
   relations: null,
   dialogues: null,
   words: null,
+  story: null,
   winnability: null,
   pendingEdit: null,
   inclusioniDisco: {},
@@ -597,11 +693,19 @@ const MAX_STORICO = 60
  * nativo di Monaco per il file aperto), ricorda il prima/dopo per «Annulla» e ricarica i
  * pannelli. Niente si salva da solo: i file cambiati restano «da salvare».
  */
-async function applicaOra(mods: Modifica[], etichetta?: string, senzaStorico?: boolean): Promise<boolean> {
+async function applicaOra(mods: Modifica[], etichetta?: string, senzaStorico?: boolean, rev?: number): Promise<boolean> {
   const set = useStudio.setState
   const get = useStudio.getState
   set({ editError: null })
   if (mods.length === 0) return true
+  // [Studio 1.5] Le righe di una frase valgono per il testo su cui il pannello le ha lette.
+  // Se nel frattempo il testo è cambiato (si è scritto accanto, un'altra modifica è
+  // passata prima), la stessa riga può essere un'altra frase: prima la si cancellava.
+  if (rev !== undefined && rev !== get().revisione) {
+    set({ editError: 'Il testo è cambiato mentre facevi questa modifica: ho aggiornato i pannelli, ripetila.' })
+    void get().ricarica()
+    return false
+  }
   const s = get()
   const destinazione = destinazioneEffettiva(s)
   if (!destinazione) {
@@ -633,6 +737,7 @@ async function applicaOra(mods: Modifica[], etichetta?: string, senzaStorico?: b
   const esito = calcolaContenuti(mods, dati, destinazione)
   if (!esito.ok) {
     set({ editError: esito.errore })
+    void get().ricarica()
     return false
   }
   const prima: Record<string, string> = {}
@@ -650,9 +755,12 @@ async function applicaOra(mods: Modifica[], etichetta?: string, senzaStorico?: b
         aperti[i] = { ...aperti[i], content: nuovo }
       } else {
         const info = dati.get(k)!
+        // Il percorso come lo conosce Studio (l'albero, le inclusioni), non come lo scrive
+        // il motore («…\\capitoli\\../comuni/x.fav»): così il file non si apre due volte.
+        const percorso = percorsoNoto(info.file, cur)
         aperti.push({
-          path: info.file,
-          name: nomeFile(info.file),
+          path: percorso,
+          name: nomeFile(percorso),
           content: nuovo,
           savedContent: daDisco.get(k) ?? info.contenuto,
           language: linguaDa(info.file)
@@ -675,12 +783,41 @@ async function applicaOra(mods: Modifica[], etichetta?: string, senzaStorico?: b
   return true
 }
 
-/** Dopo un'eliminazione dai pannelli: l'avviso con «Annulla» a portata di mano. */
+/** Il percorso di un file come lo conosce Studio (albero o inclusioni), se c'è; altrimenti ripulito. */
+function percorsoNoto(percorso: string, s: StudioState): string {
+  const k = chiave(percorso)
+  for (const f of Object.keys(s.inclusioniDisco)) if (chiave(f) === k) return f
+  for (const lista of Object.values(s.inclusioniDisco)) for (const f of lista) if (chiave(f) === k) return f
+  return normalizza(percorso)
+}
+
+/**
+ * Dopo un'eliminazione dai pannelli: l'avviso con «Annulla» a portata di mano.
+ * [Studio 1.5] L'«Annulla» dell'avviso annulla QUELLA modifica, e solo finché è l'ultima:
+ * prima annullava l'ultima in pila, anche se era un'altra fatta dopo.
+ */
 function avvisaConAnnulla(etichetta: string): void {
   const st = useStudio.getState()
+  const passo = st.storicoPannelli[st.storicoPannelli.length - 1]
+  if (!passo) {
+    st.avvisa(etichetta + '.', { tipo: 'ok' })
+    return
+  }
   st.avvisa(etichetta + '.', {
     tipo: 'ok',
-    azione: { etichetta: 'Annulla', esegui: () => void useStudio.getState().annullaModificaPannello() }
+    azione: {
+      etichetta: 'Annulla',
+      esegui: () => {
+        const ora = useStudio.getState()
+        if (ora.storicoPannelli[ora.storicoPannelli.length - 1] !== passo) {
+          ora.avvisa('Dopo quella modifica ne hai fatte altre: per tornare indietro usa «Annulla» del menu, un passo alla volta.', {
+            tipo: 'errore'
+          })
+          return
+        }
+        void ora.annullaModificaPannello()
+      }
+    }
   })
 }
 
@@ -732,11 +869,16 @@ export const useStudio = create<StudioState>((set, get) => ({
   dialoguesLoading: false,
   words: null,
   wordsLoading: false,
+  story: null,
+  storyLoading: false,
   winnability: null,
   winnabilityLoading: false,
   pendingEdit: null,
   inclusioniDisco: {},
   revisione: 0,
+  editErrorN: 0,
+  modelliRev: -1,
+  sessionGraph: null,
   destinazioneNuovi: null,
   affiancaTesto: leggiPref('affiancaTesto', false, isBool),
   provaLato: leggiPref('provaLato', 'stato', isLato),
@@ -768,8 +910,19 @@ export const useStudio = create<StudioState>((set, get) => ({
     const avviso: Avviso = { id, testo, tipo: opzioni?.tipo ?? 'info', azione: opzioni?.azione }
     // Al massimo quattro avvisi a schermo: il più vecchio lascia il posto.
     set((s) => ({ avvisi: [...s.avvisi.slice(-3), avviso] }))
-    const durata = opzioni?.durata ?? (opzioni?.azione ? 8000 : opzioni?.tipo === 'errore' ? 7000 : 4500)
-    setTimeout(() => get().togliAvviso(id), durata)
+    // [Studio 1.5] Gli errori restano a lungo (e si chiudono con la ×); un avviso non
+    // sparisce mentre il puntatore o il fuoco ci stanno sopra (chi ingrandisce lo schermo
+    // ci arriva dopo). Prima un errore di salvataggio restava sette secondi.
+    const durata = opzioni?.durata ?? (opzioni?.tipo === 'errore' ? 20000 : opzioni?.azione ? 12000 : 6000)
+    const togli = (): void => {
+      const zona = document.querySelector('.avvisi')
+      if (zona && (zona.matches(':hover') || zona.contains(document.activeElement))) {
+        setTimeout(togli, 2000)
+        return
+      }
+      get().togliAvviso(id)
+    }
+    setTimeout(togli, durata)
   },
   togliAvviso: (id) => set((s) => ({ avvisi: s.avvisi.filter((a) => a.id !== id) })),
 
@@ -782,7 +935,15 @@ export const useStudio = create<StudioState>((set, get) => ({
     const aperti = get().openFiles
     for (const [percorso, dopo] of Object.entries(passo.dopo)) {
       const f = aperti.find((x) => stessoFile(x.path, percorso))
-      if (f && f.content !== dopo) {
+      let attuale: string | null = f ? f.content : null
+      if (!f) {
+        try {
+          attuale = (await window.favella.readFile(percorso)).replace(/\r\n?/g, '\n')
+        } catch {
+          attuale = null
+        }
+      }
+      if (attuale !== dopo) {
         set({ storicoPannelli: pila.slice(0, -1) })
         get().avvisa('Non posso annullare: il testo è cambiato dopo quella modifica. Usa Ctrl+Z nel testo.', {
           tipo: 'errore'
@@ -794,7 +955,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     const ok = await get().applica(
       Object.entries(passo.prima).map(([file, testo]) => ({ tipo: 'file' as const, file, testo })),
       undefined,
-      true
+      true,
+      get().revisione
     )
     if (ok) get().avvisa(`Annullato: ${passo.etichetta.toLowerCase()}.`, { tipo: 'ok' })
   },
@@ -828,6 +990,15 @@ export const useStudio = create<StudioState>((set, get) => ({
   openStory: async () => {
     if (!(await get().guardiaNonSalvati())) return
     const res = await window.favella.openStoryFile()
+    if (!res) return
+    set({ ...PROGETTO_VUOTO, projectRoot: res.root, tree: res.tree })
+    await get().aggiornaInclusioni()
+    await get().openFile({ name: nomeFile(res.openPath), path: res.openPath, type: 'file' })
+  },
+
+  openRequestedStory: async () => {
+    if (!(await get().guardiaNonSalvati())) return
+    const res = await window.favella.openRequestedStory()
     if (!res) return
     set({ ...PROGETTO_VUOTO, projectRoot: res.root, tree: res.tree })
     await get().aggiornaInclusioni()
@@ -873,16 +1044,23 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   openFile: async (node) => {
     if (node.type !== 'file') return
-    const esistente = get().openFiles.find((f) => f.path === node.path)
+    const esistente = get().openFiles.find((f) => stessoFile(f.path, node.path))
     if (esistente) {
-      set({ activePath: node.path })
+      set({ activePath: esistente.path })
       return
     }
     // Normalizza i fine-riga a LF: gli span del round-trip (sidecar) e gli splice
     // degli editor visuali (split('\n')) assumono LF. Un file CRLF (editor
     // esterno, git autocrlf) farebbe slittare gli splice corrompendo il sorgente.
     // Al salvataggio il file resta LF: è la convenzione dei .fav.
-    const content = (await window.favella.readFile(node.path)).replace(/\r\n?/g, '\n')
+    let letto: string
+    try {
+      letto = await window.favella.readFile(node.path)
+    } catch (e) {
+      get().avvisa(`Non riesco ad aprire «${node.name}»: ${messaggioErrore(e)}`, { tipo: 'errore' })
+      return
+    }
+    const content = letto.replace(/\r\n?/g, '\n')
     const file: OpenFile = {
       path: node.path,
       name: node.name,
@@ -895,9 +1073,9 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   closeFile: (path) => {
     set((s) => {
-      const rimasti = s.openFiles.filter((f) => f.path !== path)
+      const rimasti = s.openFiles.filter((f) => !stessoFile(f.path, path))
       let active = s.activePath
-      if (active === path) {
+      if (stessoFile(active, path)) {
         active = rimasti.length ? rimasti[rimasti.length - 1].path : null
       }
       return { openFiles: rimasti, activePath: active }
@@ -907,8 +1085,12 @@ export const useStudio = create<StudioState>((set, get) => ({
   setActive: (path) => set({ activePath: path }),
 
   updateContent: (path, content) => {
+    // Lo stesso testo (Monaco che rimanda una modifica arrivata dai pannelli) non è una
+    // modifica: non deve invalidare i pannelli appena ricaricati.
+    const f = get().openFiles.find((x) => stessoFile(x.path, path))
+    if (!f || f.content === content) return
     set((s) => ({
-      openFiles: s.openFiles.map((f) => (f.path === path ? { ...f, content } : f)),
+      openFiles: s.openFiles.map((x) => (stessoFile(x.path, path) ? { ...x, content } : x)),
       revisione: s.revisione + 1
     }))
   },
@@ -917,8 +1099,9 @@ export const useStudio = create<StudioState>((set, get) => ({
   // continua a scrivere mentre il salvataggio è in corso, il file resta «da salvare».
   // Un errore di scrittura si dice (prima finiva in console e il file sembrava salvato).
   saveFile: async (path) => {
-    const file = get().openFiles.find((f) => f.path === path)
+    const file = get().openFiles.find((f) => stessoFile(f.path, path))
     if (!file) return true
+    path = file.path
     const scritto = file.content
     try {
       await window.favella.writeFile(path, scritto)
@@ -999,7 +1182,10 @@ export const useStudio = create<StudioState>((set, get) => ({
       }))
     const aperto = get().openFiles.find((f) => stessoFile(f.path, path))
     if (aperto) vai(aperto.path)
-    else void get().openFile({ name: nomeFile(path), path, type: 'file' }).then(() => vai(path))
+    else {
+      const noto = percorsoNoto(path, get())
+      void get().openFile({ name: nomeFile(noto), path: noto, type: 'file' }).then(() => vai(noto))
+    }
   },
 
   // --- Dock destro ----------------------------------------------------------
@@ -1033,7 +1219,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     set({ provaLato: lato })
   },
   setZoom: (z) => {
-    const v = Math.max(0.8, Math.min(2, Math.round(z * 100) / 100))
+    const v = Math.max(0.8, Math.min(3, Math.round(z * 100) / 100))
     salvaPref('zoom', v)
     set({ zoom: v })
   },
@@ -1073,12 +1259,12 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({
         gameBusy: false,
         gameError: null,
-        gameLines: righeConsole(res.output),
+        gameLines: righeConsole(res.output, res.events),
         gameState: res.state,
         gameButtons: res.buttons ?? null,
         gameRunning: res.running
       })
-      void get().loadWorldGraph()
+      void get().loadSessionGraph()
       void get().loadWorldSnapshot()
       window.favella.notifyGameAdvanced() // avvisa l'IDE (pannelli live)
     } catch (e) {
@@ -1115,19 +1301,23 @@ export const useStudio = create<StudioState>((set, get) => ({
   sendGameCommand: async (command) => {
     const testo = command.trim()
     if (!testo) return
-    const { gameRunning, gameBusy, partitaAltrove } = get()
-    if (!gameRunning || gameBusy) return
+    const { gameRunning, gameBusy, partitaAltrove, gameState } = get()
+    // A partita finita il motore offre ancora ANNULLA, RICOMINCIA e CARICA.
+    if ((!gameRunning && !gameState?.gameOver) || gameBusy) return
     if (partitaAltrove) {
       get().avvisa('La partita ora è nell’altra finestra: premi «Riprendi qui» per ricominciarla qui.', { tipo: 'errore' })
       return
     }
     // Eco del comando del giocatore in console, poi la risposta del motore.
-    set((s) => ({ gameBusy: true, gameLines: [...s.gameLines, '> ' + testo] }))
+    set((s) => ({
+      gameBusy: true,
+      gameLines: [...s.gameLines, ...(s.gameLines.length ? [{ tipo: 'vuota' as const, testo: '' }] : []), { tipo: 'comando' as const, testo }]
+    }))
     try {
       const res = await window.favella.sendCommand(testo)
       set((s) => ({
         gameBusy: false,
-        gameLines: [...s.gameLines, ...righeConsole(res.output)],
+        gameLines: [...s.gameLines, ...righeConsole(res.output, res.events)],
         gameState: res.state,
         gameButtons: res.buttons ?? null,
         gameRunning: res.running
@@ -1139,7 +1329,7 @@ export const useStudio = create<StudioState>((set, get) => ({
       set((s) => ({
         gameBusy: false,
         gameRunning: false,
-        gameLines: [...s.gameLines, '[errore] ' + messaggioErrore(e)]
+        gameLines: [...s.gameLines, { tipo: 'errore' as const, testo: messaggioErrore(e) }]
       }))
     }
   },
@@ -1161,12 +1351,12 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({
         gameBusy: false,
         gameError: null,
-        gameLines: righeConsole(res.output),
+        gameLines: righeConsole(res.output, res.events),
         gameState: res.state,
         gameButtons: res.buttons ?? null,
         gameRunning: res.running
       })
-      void get().loadWorldGraph()
+      void get().loadSessionGraph()
       void get().loadWorldSnapshot()
       window.favella.notifyGameAdvanced() // avvisa l'IDE (pannelli live)
     } catch (e) {
@@ -1212,13 +1402,15 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({
         gameBusy: false,
         gameError: null,
-        gameNotice: `Partita caricata (turno ${save.turn}).`,
-        gameLines: righeConsole(res.output),
+        gameNotice: res.diverged
+          ? 'Partita caricata, ma la storia è cambiata da quando l’hai salvata: i comandi sono stati rigiocati e il punto d’arrivo non è lo stesso.'
+          : `Partita caricata (turno ${save.turn}).`,
+        gameLines: righeConsole(res.output, res.events),
         gameState: res.state,
         gameButtons: res.buttons ?? null,
         gameRunning: res.running
       })
-      void get().loadWorldGraph()
+      void get().loadSessionGraph()
       void get().loadWorldSnapshot()
       window.favella.notifyGameAdvanced() // avvisa l'IDE (pannelli live)
     } catch (e) {
@@ -1232,25 +1424,30 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   // --- Mappa + Inspector (Fase 4) -------------------------------------------
 
+  // [Studio 1.5] La mappa del TESTO, sempre: è quella che si modifica (Mondo → Mappa).
+  // Prima, con una partita aperta, mostrava il mondo giocato: le stanze aggiunte non
+  // comparivano e quelle tolte restavano cliccabili.
   loadWorldGraph: async () => {
-    // Con una partita attiva, la mappa è quella del mondo giocato; altrimenti si
-    // compila il buffer .fav attivo per un'anteprima della topologia.
-    const { gameRunning } = get()
     const ctx = contestoStoria(get())
+    if (!ctx) {
+      set({ worldLoading: false, worldGraph: null })
+      return
+    }
     set({ worldLoading: true })
     try {
-      let graph: WorldGraph
-      if (gameRunning) {
-        graph = await window.favella.worldGraph()
-      } else if (ctx) {
-        graph = await window.favella.worldGraph(ctx.radice, ctx.sorgente, ctx.fonti)
-      } else {
-        set({ worldLoading: false, worldGraph: null })
-        return
-      }
+      const graph = await window.favella.worldGraph(ctx.radice, ctx.sorgente, ctx.fonti)
       set({ worldLoading: false, worldGraph: graph })
     } catch {
       set({ worldLoading: false })
+    }
+  },
+
+  // La mappa del mondo GIOCATO (con le uscite aperte durante la partita).
+  loadSessionGraph: async () => {
+    try {
+      set({ sessionGraph: await window.favella.worldGraph() })
+    } catch {
+      set({ sessionGraph: null })
     }
   },
 
@@ -1353,6 +1550,21 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
   },
 
+  loadStory: async () => {
+    const ctx = contestoStoria(get())
+    if (!ctx) {
+      set({ story: null })
+      return
+    }
+    set({ storyLoading: true })
+    try {
+      const st = await window.favella.worldStory(ctx.radice, ctx.sorgente, ctx.fonti)
+      set({ storyLoading: false, story: st })
+    } catch {
+      set({ storyLoading: false })
+    }
+  },
+
   loadRelations: async () => {
     const ctx = contestoStoria(get())
     if (!ctx) {
@@ -1409,13 +1621,18 @@ export const useStudio = create<StudioState>((set, get) => ({
   // [Studio 1.2] Le modifiche passano in fila, una alla volta: due modifiche partite
   // insieme (due clic veloci) leggevano lo stesso testo di partenza e la seconda
   // cancellava la prima.
-  applica: (mods, etichetta, senzaStorico) => {
-    const lavoro = codaModifiche.then(() => applicaOra(mods, etichetta, senzaStorico))
+  applica: (mods, etichetta, senzaStorico, rev) => {
+    // Le righe valgono per il testo che i pannelli mostravano AL CLIC (preso adesso, prima
+    // di mettersi in fila dietro altre modifiche). Un testo intero riscritto dal motore
+    // passa la sua revisione.
+    const base = rev ?? get().modelliRev
+    const lavoro = codaModifiche.then(() => applicaOra(mods, etichetta, senzaStorico, base))
     codaModifiche = lavoro.catch(() => undefined)
     return lavoro
   },
 
   spostaInCoda: async (vecchia, spec, etichetta) => {
+    const rev = get().modelliRev
     set({ editError: null })
     const r = await serializza(spec)
     if (!r.ok) {
@@ -1424,12 +1641,13 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
     const mods: Modifica[] = vecchia ? [{ tipo: 'elimina', span: vecchia }] : []
     mods.push({ tipo: 'aggiungi', testo: r.testo })
-    return get().applica(mods, etichetta ?? 'Spostamento')
+    return get().applica(mods, etichetta ?? 'Spostamento', undefined, rev)
   },
 
   nomeOccupato: (nome) => {
     const id = idDiNome(nome)
     if (!id) return 'Scrivi un nome.'
+    if (!nomeValido(nome)) return 'Un nome si scrive con lettere, numeri, spazi e apostrofi: niente punti, virgole o virgolette.'
     const o = get().outline
     if (!o) return null
     const stanza = o.rooms.find((r) => r.id === id)
@@ -1443,6 +1661,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
 
   ricarica: async () => {
+    const rev = get().revisione
     await Promise.all([
       get().loadOutline(),
       get().loadWorldGraph(),
@@ -1450,21 +1669,25 @@ export const useStudio = create<StudioState>((set, get) => ({
       get().loadVariables(),
       get().loadRelations(),
       get().loadDialogues(),
-      get().loadWords()
+      get().loadWords(),
+      get().loadStory()
     ])
+    // I modelli valgono per questa revisione solo se nel frattempo il testo non è cambiato.
+    if (get().revisione === rev) set({ modelliRev: rev })
   },
 
   // Genera la frase canonica dalla spec e la SCRIVE: se 'span' è dato SOSTITUISCE
   // quella frase (nel file in cui sta), altrimenti la AGGIUNGE in fondo al file dei
   // nuovi elementi.
   applyStatement: async (spec, span) => {
+    const rev = get().modelliRev
     set({ editError: null })
     const r = await serializza(spec)
     if (!r.ok) {
       set({ editError: r.errore })
-      return
+      return false
     }
-    await get().applica([span ? { tipo: 'sostituisci', span, testo: r.testo } : { tipo: 'aggiungi', testo: r.testo }])
+    return get().applica([span ? { tipo: 'sostituisci', span, testo: r.testo } : { tipo: 'aggiungi', testo: r.testo }], undefined, undefined, rev)
   },
 
   deleteStatement: async (span, etichetta) => {
@@ -1476,16 +1699,15 @@ export const useStudio = create<StudioState>((set, get) => ({
     const span = nome.span
     if (!span) return
     const etichetta = `Nome «${nome.name}» tolto`
-    const stessaFrase = (x: OutlineProperty): boolean =>
-      !!x.span && stessoFile(x.span.file, span.file) && x.span.line === span.line && x.span.endLine === span.endLine
-    const restano = tutti.filter((x) => x !== nome && stessaFrase(x)).map((x) => x.name)
+    const nellaStessaFrase = (x: OutlineProperty): boolean => stessaFrase(x.span, span)
+    const restano = tutti.filter((x) => x !== nome && nellaStessaFrase(x)).map((x) => x.name)
     if (restano.length === 0) {
       await get().deleteStatement(span, etichetta)
       return
     }
     // Come la scrive il serializzatore per un nome solo («X si chiama anche "a".»), con
     // l'elenco «"a", "b" e "c"» e il verbo al plurale per «I ganci», «Gli attrezzi», «Le chiavi».
-    const elenco = restano.map((n) => `"${n}"`)
+    const elenco = restano.map((n) => `"${n.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
     const coda = elenco.length > 1 ? elenco.slice(0, -1).join(', ') + ' e ' + elenco[elenco.length - 1] : elenco[0]
     const verbo = /^(i|gli|le)\s/i.test(entita) ? 'si chiamano' : 'si chiama'
     const ok = await get().applica([{ tipo: 'sostituisci', span, testo: `${entita} ${verbo} anche ${coda}.` }], etichetta)
@@ -1494,19 +1716,40 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   // Serializza N spec e le appende come UN UNICO blocco (una riga per frase): così non
   // ci sono span che slittano fra una frase e l'altra.
-  appendStatements: async (specs) => {
+  scriviFrasi: async (voci, etichetta) => {
+    const rev = get().modelliRev
     set({ editError: null })
-    if (specs.length === 0) return
+    const mods: Modifica[] = []
+    for (const v of voci) {
+      if (v.elimina) {
+        if (v.span) mods.push({ tipo: 'elimina', span: v.span })
+        continue
+      }
+      if (!v.spec) continue
+      const r = await serializza(v.spec)
+      if (!r.ok) {
+        set({ editError: r.errore })
+        return false
+      }
+      mods.push(v.span ? { tipo: 'sostituisci', span: v.span, testo: r.testo } : { tipo: 'aggiungi', testo: r.testo })
+    }
+    return get().applica(mods, etichetta, undefined, rev)
+  },
+
+  appendStatements: async (specs) => {
+    const rev = get().modelliRev
+    set({ editError: null })
+    if (specs.length === 0) return true
     const testi: string[] = []
     for (const spec of specs) {
       const r = await serializza(spec)
       if (!r.ok) {
         set({ editError: r.errore })
-        return
+        return false
       }
       testi.push(r.testo)
     }
-    await get().applica([{ tipo: 'aggiungi', testo: testi.join('\n') }])
+    return get().applica([{ tipo: 'aggiungi', testo: testi.join('\n') }], undefined, undefined, rev)
   },
 
   mapAddRoom: async (name) => {
@@ -1519,6 +1762,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   // la si dichiara IN COPPIA OPPOSTA (quella data dall'autore, o quella di default per
   // le verticali comuni): senza opposta non si scrive niente.
   mapAddConnection: async (fromId, direction, toId, opposite, oneWay) => {
+    const rev = get().modelliRev
     set({ editError: null })
     const { outline } = get()
     if (!outline) return
@@ -1535,12 +1779,17 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({ editError: p.errore })
       return
     }
+    const occupato = oneWay ? null : ritornoOccupato(outline, da, a, p.opposta)
+    if (occupato) {
+      set({ editError: occupato })
+      return
+    }
     const r = await serializza({ op: 'connection', from: da.name, direction: dir, to: a.name, oneWay })
     if (!r.ok) {
       set({ editError: r.errore })
       return
     }
-    await get().applica([{ tipo: 'aggiungi', testo: p.dichiarazione + r.testo }])
+    await get().applica([{ tipo: 'aggiungi', testo: p.dichiarazione + r.testo }], undefined, undefined, rev)
   },
 
   // Cambia una connessione già scritta: la direzione e/o la stanza dall'altra parte,
@@ -1548,6 +1797,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   // («Y collega nord a X» dà a X l'uscita a sud) si riscrive quella frase d'origine, con
   // la direzione opposta: il ritorno segue da solo.
   cambiaUscita: async ({ daId, uscita, direzione, versoId, opposta, oneWay }) => {
+    const rev = get().modelliRev
     set({ editError: null })
     const { outline } = get()
     if (!outline) return
@@ -1576,6 +1826,13 @@ export const useStudio = create<StudioState>((set, get) => ({
     // [1.6.0 / Q2] Preserva (o cambia) il «senza ritorno» su un'uscita esplicita; il
     // ritorno automatico (implicit) non è mai a senso unico.
     const ow = oneWay ?? uscita.oneWay
+    // Il ritorno (o, per un'uscita implicita, la frase d'origine riscritta) non deve rubare
+    // un'uscita che la destinazione ha già verso un'altra stanza.
+    const occupato = !uscita.implicit && ow ? null : ritornoOccupato(outline, stanza, destinazione, p.opposta)
+    if (occupato) {
+      set({ editError: occupato })
+      return
+    }
     const spec: SerializeSpec = uscita.implicit
       ? { op: 'connection', from: destinazione.name, direction: p.opposta, to: stanza.name }
       : { op: 'connection', from: stanza.name, direction: dir, to: destinazione.name, oneWay: ow }
@@ -1586,7 +1843,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     }
     const mods: Modifica[] = [{ tipo: 'sostituisci', span: uscita.span, testo: r.testo }]
     if (p.dichiarazione) mods.push({ tipo: 'aggiungi', testo: p.dichiarazione.replace(/\n$/, '') })
-    await get().applica(mods)
+    await get().applica(mods, undefined, undefined, rev)
   },
 
   // Toglie una connessione (e con lei il ritorno): la frase «collega» da cui nasce.
@@ -1625,17 +1882,18 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   // Riordina il testo in modo sensato: ogni file della storia, nel suo file.
   riordinaStoria: async () => {
+    const rev = get().revisione
     const ctx = contestoStoria(get())
     if (!ctx) return
     let res
     try {
       res = await window.favella.reorderStory(ctx.radice, ctx.sorgente, ctx.fonti)
     } catch (e) {
-      set({ gameNotice: 'Riordino non riuscito: ' + messaggioErrore(e) })
+      get().avvisa('Riordino non riuscito: ' + messaggioErrore(e), { tipo: 'errore' })
       return
     }
     if (!res.ok) {
-      set({ gameNotice: res.reason ?? 'Riordino non riuscito.' })
+      get().avvisa(res.reason ?? 'Riordino non riuscito.', { tipo: 'errore' })
       return
     }
     const cambiati = res.files.filter((f) => f.changed)
@@ -1643,7 +1901,12 @@ export const useStudio = create<StudioState>((set, get) => ({
       set({ gameNotice: 'Il testo è già in ordine.' })
       return
     }
-    const ok = await get().applica(cambiati.map((f) => ({ tipo: 'file' as const, file: f.path, testo: f.text })))
+    const ok = await get().applica(
+      cambiati.map((f) => ({ tipo: 'file' as const, file: f.path, testo: f.text })),
+      undefined,
+      undefined,
+      rev
+    )
     if (ok) {
       set({
         gameNotice:
@@ -1656,6 +1919,7 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   // Cambia il nome di una stanza o di un oggetto in ogni frase che lo cita.
   rinominaElemento: async (nome, nuovoNome) => {
+    const rev = get().revisione
     set({ editError: null })
     const ctx = contestoStoria(get())
     if (!ctx) return false
@@ -1671,12 +1935,17 @@ export const useStudio = create<StudioState>((set, get) => ({
       return false
     }
     if (res.files.length === 0) return true
-    const ok = await get().applica(res.files.map((f) => ({ tipo: 'file' as const, file: f.path, testo: f.text })))
+    const ok = await get().applica(
+      res.files.map((f) => ({ tipo: 'file' as const, file: f.path, testo: f.text })),
+      undefined,
+      undefined,
+      rev
+    )
     if (ok && res.mentions.length > 0) {
       set({
         gameNotice:
-          `Rinominato. Il vecchio nome compare ancora in ${res.mentions.length === 20 ? 'più di 19' : res.mentions.length} ` +
-          'testi (descrizioni, risposte): controllali.'
+          `Rinominato. Il vecchio nome compare ancora in ${res.mentions.length === 20 ? 'più di 19 testi' : res.mentions.length === 1 ? 'un testo' : res.mentions.length + ' testi'} ` +
+          '(descrizioni, risposte): controllali.'
       })
     }
     return ok
@@ -1700,16 +1969,18 @@ export const useStudio = create<StudioState>((set, get) => ({
   },
 
   // Toglie le frasi indicate (le stesse che `riferimentiElemento` ha elencato).
-  eliminaFrasi: async (spans, etichetta) => {
+  eliminaFrasi: async (spans, etichetta, rev) => {
     const visti = new Set<string>()
     const mods: Modifica[] = []
     for (const sp of spans) {
-      const k = chiave(sp.file) + ':' + sp.line
+      const k = chiave(sp.file) + ':' + sp.line + ':' + (sp.col ?? 0)
       if (visti.has(k)) continue
       visti.add(k)
       mods.push({ tipo: 'elimina', span: sp })
     }
-    const ok = await get().applica(mods, etichetta ?? 'Eliminazione')
+    // Niente da togliere: niente passo d'annullamento, e niente avviso «eliminato».
+    if (mods.length === 0) return true
+    const ok = await get().applica(mods, etichetta ?? 'Eliminazione', undefined, rev)
     if (ok && etichetta) avvisaConAnnulla(etichetta)
     return ok
   },
@@ -1721,18 +1992,18 @@ export const useStudio = create<StudioState>((set, get) => ({
     try {
       res = await window.favella.exportGameHtml(ctx.radice, ctx.sorgente, ctx.fonti)
     } catch (e) {
-      set({ gameNotice: 'Esportazione non riuscita: ' + messaggioErrore(e) })
+      get().avvisa('Esportazione non riuscita: ' + messaggioErrore(e), { tipo: 'errore' })
       return
     }
     if (!res.ok || !res.html) {
-      set({ gameNotice: res.reason ?? 'Esportazione non riuscita.' })
+      get().avvisa(res.reason ?? 'Esportazione non riuscita.', { tipo: 'errore' })
       return
     }
     try {
       const w = await window.favella.writeExport(res.html, res.title ?? 'gioco')
       if (w.ok) set({ gameNotice: 'Gioco esportato in HTML: ' + (w.path ?? '') })
     } catch (e) {
-      set({ gameNotice: 'Salvataggio non riuscito: ' + messaggioErrore(e) })
+      get().avvisa('Salvataggio non riuscito: ' + messaggioErrore(e), { tipo: 'errore' })
     }
   },
 
@@ -1747,11 +2018,17 @@ export const useStudio = create<StudioState>((set, get) => ({
     const jobs: { span: OutlineSpan; spec: SerializeSpec }[] = []
     for (const nd of d.nodes) {
       const isThisNode = nd.label === oldLabel
-      if (isThisNode && nd.lineSpan && nd.speaker) {
-        jobs.push({
-          span: nd.lineSpan,
-          spec: { op: 'node_line', speaker: nd.speaker.name, node: nl, line: nd.line }
-        })
+      // [Studio 1.5] TUTTE le battute del nodo, anche quelle con una condizione: prima
+      // si rinominava solo la battuta di base e le altre restavano sul nodo vecchio.
+      const battute = nd.lines ?? (nd.lineSpan && nd.speaker ? [{ text: nd.line, condition: null, conditionText: '', speaker: nd.speaker, span: nd.lineSpan }] : [])
+      if (isThisNode) {
+        for (const l of battute) {
+          if (!l.span) continue
+          jobs.push({
+            span: l.span,
+            spec: { op: 'node_line', speaker: l.speaker.name, node: nl, line: l.text, condition: l.condition }
+          })
+        }
       }
       for (const o of nd.options) {
         if (!o.span) continue
@@ -1801,6 +2078,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     const spans: OutlineSpan[] = []
     const nd = d.nodes.find((n) => n.label === label)
     if (nd?.lineSpan) spans.push(nd.lineSpan)
+    // [Studio 1.5] Anche le battute con una condizione.
+    if (nd) for (const l of nd.lines ?? []) if (l.span) spans.push(l.span)
     if (nd) for (const o of nd.options) if (o.span) spans.push(o.span)
     for (const npc of d.npcs) if (npc.startNode === label && npc.startSpan) spans.push(npc.startSpan)
     if (spans.length === 0) return
@@ -1866,6 +2145,7 @@ export const useStudio = create<StudioState>((set, get) => ({
 
   // Aggiunge «Includi "x.fav".» alla storia principale (in cima, dopo gli altri Includi).
   includiFile: async (percorso, radicePassata) => {
+    const rev = get().revisione
     const grafo = grafoCorrente(get().inclusioniDisco, get().openFiles)
     const radice = radicePassata ?? infoStoria(get())?.radice
     if (!radice) return false
@@ -1891,11 +2171,12 @@ export const useStudio = create<StudioState>((set, get) => ({
     const dopo = esistenti.length ? esistenti[esistenti.length - 1].riga : 0
     const righe = contenuto.split('\n')
     righe.splice(dopo, 0, riga)
-    return get().applica([{ tipo: 'file', file: radice, testo: righe.join('\n') }])
+    return get().applica([{ tipo: 'file', file: radice, testo: righe.join('\n') }], undefined, undefined, rev)
   },
 
   // Toglie «Includi "x.fav".» dalla storia principale: il file resta sul disco, ma non è più della storia.
   togliInclusione: async (percorso) => {
+    const rev = get().revisione
     const st = infoStoria(get())
     if (!st) return false
     // L'inclusione sta nel file che include `percorso` (non per forza la radice).
@@ -1920,7 +2201,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     const target = righeInclusioni(contenuto).find((r) => stessoFile(unisci(base, r.percorso), percorso))
     if (!target) return false
     righe.splice(target.riga - 1, 1)
-    return get().applica([{ tipo: 'file', file: chi, testo: righe.join('\n') }])
+    return get().applica([{ tipo: 'file', file: chi, testo: righe.join('\n') }], undefined, undefined, rev)
   },
 
   // «Salva con nome»: copia il file davanti a te in un altro file (dentro il progetto) e
@@ -1933,7 +2214,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     try {
       destinazione = await window.favella.chooseSavePath(attivo.name)
     } catch (e) {
-      set({ gameNotice: 'Salva con nome non riuscito: ' + messaggioErrore(e) })
+      get().avvisa('Salva con nome non riuscito: ' + messaggioErrore(e), { tipo: 'errore' })
       return
     }
     if (!destinazione) return
@@ -1956,19 +2237,23 @@ export const useStudio = create<StudioState>((set, get) => ({
     try {
       await window.favella.writeFile(destinazione, testo)
     } catch (e) {
-      set({ gameNotice: 'Non riesco a salvare: ' + messaggioErrore(e) })
+      get().avvisa('Non riesco a salvare: ' + messaggioErrore(e), { tipo: 'errore' })
       return
     }
     await get().refreshTree()
     // La scheda passa al file nuovo; il vecchio, se era sporco, torna com'è sul disco.
     const nome = nomeFile(destinazione)
     set((cur) => ({
+      // Via la scheda di prima e quella eventualmente già aperta sul file di destinazione
+      // (restava col testo vecchio, e il primo salvataggio scriveva quello).
       openFiles: [
-        ...cur.openFiles.filter((f) => !stessoFile(f.path, attivo.path)),
+        ...cur.openFiles.filter((f) => !stessoFile(f.path, attivo.path) && !stessoFile(f.path, destinazione)),
         { path: destinazione as string, name: nome, content: testo, savedContent: testo, language: linguaDa(nome) }
       ],
       activePath: destinazione,
-      revisione: cur.revisione + 1
+      revisione: cur.revisione + 1,
+      // Gli annullamenti dei pannelli parlano dei percorsi di prima: non valgono più.
+      storicoPannelli: []
     }))
     set({ gameNotice: `Salvato come «${nome}».` })
   },
@@ -1984,7 +2269,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     try {
       res = await window.favella.saveProjectAs(testi)
     } catch (e) {
-      set({ gameNotice: 'Salva il progetto come… non riuscito: ' + messaggioErrore(e) })
+      get().avvisa('Salva il progetto come… non riuscito: ' + messaggioErrore(e), { tipo: 'errore' })
       return
     }
     if (!res) return
@@ -1999,9 +2284,16 @@ export const useStudio = create<StudioState>((set, get) => ({
       openFiles: cur.openFiles.map((f) => ({ ...f, path: rimappa(f.path), savedContent: f.content })),
       activePath: cur.activePath ? rimappa(cur.activePath) : null,
       destinazioneNuovi: cur.destinazioneNuovi ? rimappa(cur.destinazioneNuovi) : null,
-      revisione: cur.revisione + 1
+      revisione: cur.revisione + 1,
+      storicoPannelli: []
     }))
     await get().aggiornaInclusioni()
     set({ gameNotice: 'Progetto salvato in «' + nomeFile(res.root) + '»: ora lavori sulla copia.' })
   }
 }))
+
+// [Studio 1.5] Ogni errore nuovo di una modifica ha il suo numero (anche se il testo è
+// uguale a quello di prima): la Finestra aperta mostra solo quelli nati dopo di lei.
+useStudio.subscribe((s, prima) => {
+  if (s.editError && s.editError !== prima.editError) useStudio.setState({ editErrorN: s.editErrorN + 1 })
+})

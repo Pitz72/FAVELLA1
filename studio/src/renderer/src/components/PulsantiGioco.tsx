@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useId } from 'react'
 import type { ReactNode } from 'react'
 import type { PrimoPulsante, Pulsantiera, SecondoPulsante, VerboPulsante } from '../../../shared/protocol'
 
@@ -17,10 +17,15 @@ const TITOLI_FASE: Record<string, string> = {
 }
 
 function Gruppo({ titolo, children }: { titolo?: string; children: ReactNode[] }): JSX.Element | null {
+  const id = useId()
   if (children.length === 0) return null
   return (
-    <div className="pg-gruppo">
-      {titolo && <span className="pg-titolo">{titolo}</span>}
+    <div className="pg-gruppo" role="group" aria-labelledby={titolo ? id : undefined}>
+      {titolo && (
+        <span className="pg-titolo" id={id}>
+          {titolo}
+        </span>
+      )}
       <div className="pg-righe">{children}</div>
     </div>
   )
@@ -50,7 +55,15 @@ export default function PulsantiGioco({
     onComando(cmd)
   }
   const btn = (chiave: string, testo: ReactNode, azione: () => void, classe = '', titolo?: string): JSX.Element => (
-    <button key={chiave} className={'pg-btn ' + classe} onClick={azione} disabled={disabilitato} title={titolo}>
+    // aria-disabled (non disabled): un pulsante disabilitato perde il fuoco mentre il motore risponde.
+    <button
+      key={chiave}
+      className={'pg-btn ' + classe}
+      onClick={() => !disabilitato && azione()}
+      aria-disabled={disabilitato}
+      aria-pressed={classe === 'attivo' ? true : undefined}
+      title={titolo}
+    >
       {testo}
     </button>
   )
